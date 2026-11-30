@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.1 - 2026-11-30
+
+- Transcribe a recording: Accurate no longer stops when the PC runs low on
+  memory. It loads one big model at a time and slows down instead of
+  stopping. Norwegian word timing is about twice as fast, and Settings now
+  says how long each choice takes (#26).
+
 ## 0.15.0 - 2026-11-30
 
 - Record a meeting: the panel shows two sound bars while you record, one for

@@ -41,6 +41,7 @@ Tests := [
     ["Transcribing goes on while the app reads its progress (#7)", TestStatusWhileRead],
     ["A recording is transcribed on this PC into Others and Me, and picks up where it stopped (#7, #12)", TestTranscribeSpeech],
     ["Me leaves out the echo of what others said from the speakers (#27)", TestEchoLeftOut],
+    ["Transcribing needs less memory: smaller batches when it runs out, a smaller Norwegian word-timing model (#26)", TestOutOfMemoryRetry],
     ["Transcribing shows its steps, a moving bar while getting ready, and a ring on the tray icon (#12)", TestTranscribeProgress],
     ["A model download shows how much is done and the time left; the word-timing model downloads in the background (#16)", TestModelDownload],
     ["Recording saved window says what is new and offers to transcribe again (#8)", TestNoticeView],
@@ -369,8 +370,10 @@ TestMicSettings() {
 
 ; #15: large-v3 was slow and ran out of memory; turbo was twice as fast and missed fewer words.
 ; Fast (turbo) is the default; Accurate (large-v3) stays for meetings in other languages.
+; #26: Settings said Accurate takes "about twice as long"; on this PC it took 4 to 6 times the
+; meeting's length, and Fast about 3 times. Each choice says how long it takes, while you pick.
 TestModelSettings() {
-    fast := "Fast - best for English", accurate := "Accurate - slower, best for other languages"
+    fast := "Fast - English, about 3 times as long as the meeting", accurate := "Accurate - other languages, about 5 times as long"
     cases := [["", fast, "large-v3-turbo"], ["large-v3-turbo", fast, "large-v3-turbo"], ["large-v3", accurate, "large-v3"]]
     for c in cases {
         g := MakeSettings("C:\Rec", "^!r", true, true, false, "", "", "", c[1])
@@ -840,6 +843,17 @@ TestEchoLeftOut() {
     out := RunOut(Q(py) " -I " Q(Root "\tests\EchoTest.py") " " Q(Root))
     Check(Trim(out, " `r`n") = "done", Trim(out, " `r`n"))
 }
+; #26: the accurate model ran out of memory 14 minutes into a meeting and the try ended. That side
+; is tried again with fewer pieces at once; other errors still end the try at once.
+TestOutOfMemoryRetry() {
+    py := FindTranscriber(EnvGet("LOCALAPPDATA"))
+    if py = "" {
+        Out("      skipped: WhisperX is not installed on this PC")
+        return
+    }
+    out := RunOut(Q(py) " -I " Q(Root "\tests\MemoryTest.py") " " Q(Root))
+    Check(Trim(out, " `r`n") = "done", Trim(out, " `r`n"))
+}
 TestTranscribeSpeech() {
     py := FindTranscriber(EnvGet("LOCALAPPDATA"))
     if py = "" {
@@ -895,6 +909,16 @@ TestTranscribeSpeech() {
         Check(tries = 2, "The log must keep both tries, but has " tries ":`n" SubStr(log, 1, 1500))
         Check(!RegExMatch(log, "m)^(?!\d\d:\d\d:\d\d )\S.*$", &bare), "A log line has no time: " (IsObject(bare) ? bare[0] : ""))
         Check(RegExMatch(log, "m)^\d\d:\d\d:\d\d Speech model ready in \d+\.\d s$"), "The log does not say how long loading the speech model took:`n" SubStr(log, 1, 1500))
+        ; #26: the speech model and the word-timing model together ran out of memory. Both sides
+        ; are written down first, then the speech model is freed, then the word timing loads.
+        last := SubStr(log, InStr(log, "=== Transcribing ", , -1))
+        order := ["Me transcript ready", "Speech model freed", "Word-timing model: starting", "Others word timing ready", "Me word timing ready"]
+        at := 0
+        for line in order {
+            found := InStr(last, line, , at + 1)
+            Check(found > at, "'" line "' is missing or out of order in the second try:`n" last)
+            at := Max(found, at)
+        }
     } finally {
         try DirDelete(tmp, true)
     }

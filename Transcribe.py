@@ -289,11 +289,23 @@ def get_speech_model(status, model_name, resumed):
         raise RuntimeError("The speech model download stopped. Check the internet connection and try again.")
 
 
+# Word-timing models used instead of WhisperX's own choice (#26). For Norwegian it picks a
+# 1-billion-parameter model (3.7 GB) that takes as long as the transcript; the 300-million one
+# is a third of the size, 2.5 times faster, and followed the sound better on a test meeting.
+ALIGN_MODELS = {"no": "NbAiLab/nb-wav2vec2-300m-bokmaal-v2"}
+
+
+def align_repo(language):
+    """The Hugging Face model that times the words of language; None when WhisperX has one built in
+    (torchaudio) or none at all."""
+    from whisperx.alignment import DEFAULT_ALIGN_MODELS_HF
+    return ALIGN_MODELS.get(language) or DEFAULT_ALIGN_MODELS_HF.get(language)
+
+
 def get_align_model(language):
     """True when the word-timing model for the language is on this PC. Otherwise it starts
     downloading in the background, and this transcript goes on without word timing (#16)."""
-    from whisperx.alignment import DEFAULT_ALIGN_MODELS_HF
-    repo = DEFAULT_ALIGN_MODELS_HF.get(language)
+    repo = align_repo(language)
     weights = ["model.safetensors", "pytorch_model.bin"]
     if repo is None or is_cached(repo, weights):
         print("Word-timing model %s is on this PC or comes with WhisperX" % (repo or language))
@@ -359,8 +371,12 @@ def part_paths(wav, out, model_name):
     return {speaker: os.path.join(folder, "%s.%s.tsv" % (name, speaker)) for speaker in ("Others", "Me")}
 
 
+TIMING_PENDING = "# word timing=pending"
+
+
 def read_part(path):
-    """(language, rows) of a saved part, or None when there is none."""
+    """(language, rows, timing pending) of a saved part, or None when there is none. A part is
+    saved once written down, with word timing pending, and again when its words are timed (#26)."""
     try:
         with open(path, encoding="utf-8") as f:
             lines = f.read().split("\n")
@@ -368,15 +384,56 @@ def read_part(path):
         return None
     if not lines or not lines[0].startswith("# language="):
         return None
-    return lines[0][len("# language="):], [line for line in lines[1:] if line]
+    return (lines[0][len("# language="):], [line for line in lines[1:] if line and not line.startswith("#")],
+            TIMING_PENDING in lines[1:2])
 
 
-def write_part(path, language, rows):
+def write_part(path, language, rows, pending=False):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write("# language=%s\n" % language + "".join(row + "\n" for row in rows))
+        f.write("# language=%s\n" % language + (TIMING_PENDING + "\n" if pending else "") + "".join(row + "\n" for row in rows))
     os.replace(tmp, path)
+
+
+def part_segments(rows):
+    """Saved rows back as the segments WhisperX aligns."""
+    segments = []
+    for r in rows:
+        start, end, _, text = r.split("\t", 3)
+        segments.append({"start": float(start), "end": float(end), "text": text})
+    return segments
+
+
+def part_rows(segments, speaker):
+    rows = []
+    for s in segments:
+        text = " ".join(str(s.get("text", "")).split())
+        if text and s.get("start") is not None and s.get("end") is not None:
+            rows.append("%.3f\t%.3f\t%s\t%s" % (s["start"], s["end"], speaker, text))
+    return rows
+
+
+BATCH_SIZES = (8, 4, 1)   # pieces of 30 s the speech model works on at once
+
+
+def out_of_memory(e):
+    text = str(e).lower()
+    return isinstance(e, MemoryError) or any(w in text for w in (
+        "mkl_malloc", "out of memory", "not enough memory", "can't allocate memory", "failed to allocate"))
+
+
+def with_less_memory(work, sizes=BATCH_SIZES):
+    """Runs work(batch size). When memory runs out, tries again with fewer pieces at once (#26)."""
+    import gc
+    for i, size in enumerate(sizes):
+        try:
+            return work(size)
+        except Exception as e:
+            if not out_of_memory(e) or i == len(sizes) - 1:
+                raise
+            print("Out of memory with %d pieces at once (%r); trying again with %d" % (size, e, sizes[i + 1]))
+            gc.collect()
 
 
 ECHO_WINDOW = 2.0   # seconds an echo line may start or end away from what others said
@@ -472,11 +529,15 @@ def main(wav, status, out, hint="", model_name="large-v3-turbo"):
     print("Threads: %d" % threads)
     print("Hint:", hint)
     language = next((part[0] for part in saved.values() if part), None)
-    model = align_model = align_meta = left = right = None
-    if None in saved.values():
+    speakers = [("Others", "Writing down what others said"), ("Me", "Writing down what you said")]
+    to_write = [s for s, _ in speakers if saved[s] is None]
+    model = left = right = None
+    can_time = False
+    if to_write or any(part[2] for part in saved.values() if part):
         with stage("Audio"):
             left, right = read_channels(wav)
             print("%.0f s of audio" % (len(left) / SAMPLE_RATE))
+    if to_write:
         get_speech_model(status, model_name, resumed)
         set_state(status, "Working", 0, "Loading the speech model", 1, resumed)
         with stage("Speech model"):
@@ -486,25 +547,23 @@ def main(wav, status, out, hint="", model_name="large-v3-turbo"):
         if language is None:
             with stage("Language"):
                 language = model.detect_language(language_sample(left, right))
+    if left is not None:
         # No word-timing model for this language yet, or offline: keep WhisperX's own times (#16).
+        # It downloads in the background now, but loads only after the speech model is freed (#26).
         try:
-            if get_align_model(language):
-                with stage("Word-timing model"):
-                    align_model, align_meta = whisperx.load_align_model(language_code=language, device="cpu")
-            else:
+            can_time = get_align_model(language)
+            if not can_time:
                 print("Word timing skipped for this transcript: its model downloads in the background.")
         except Exception as e:
             print("Word timing skipped:", repr(e))
-            align_model = align_meta = None
     print("Language:", language)
 
-    rows = []
-    for index, (speaker, label) in enumerate([("Others", "Writing down what others said"), ("Me", "Writing down what you said")]):
-        if saved[speaker] is not None:
-            rows += saved[speaker][1]
+    # Both sides are written down first, each saved at once (#12), with word timing pending.
+    for index, (speaker, label) in enumerate(speakers):
+        if speaker not in to_write:
             continue
         audio = left if index == 0 else right
-        base, step = 10 + index * 45, 3 + index
+        base, step = 10 + index * 36, 3 + index
         # Finding where people speak comes before the first progress; for Me it is part of step 4.
         if index == 0:
             set_state(status, "Working", base, "Finding where people speak", 2, resumed)
@@ -519,27 +578,50 @@ def main(wav, status, out, hint="", model_name="large-v3-turbo"):
                 tenths[0] = int(pct) // 10
                 print("%s transcript: %d%%" % (speaker, pct))
 
+        def work(batch_size, audio=audio, progress=progress):
+            tenths[0] = 0
+            return model.transcribe(audio, batch_size=batch_size, language=language, progress_callback=progress)
+
         with stage(speaker + " transcript"):
-            result = model.transcribe(audio, batch_size=8, language=language, progress_callback=progress)
-        segments = result["segments"]
-        if segments and align_model is not None:
+            segments = with_less_memory(work)["segments"]
+        write_part(parts[speaker], language, part_rows(segments, speaker), pending=True)
+        saved[speaker] = read_part(parts[speaker])
+
+    # One big model at a time (#26): the speech model and the speech finder go before the
+    # word-timing model loads, so the memory needed is the larger model, not both.
+    if model is not None:
+        import gc
+        del model
+        gc.collect()
+        print("Speech model freed")
+    timing = [s for s, _ in speakers if saved[s][2] and saved[s][1]]
+    if can_time and timing:
+        label = speakers[1][1]
+        set_state(status, "Working", 82, label, 4, resumed)
+        align_model = align_meta = None
+        try:
+            with stage("Word-timing model"):
+                align_model, align_meta = whisperx.load_align_model(
+                    language_code=language, device="cpu", model_name=ALIGN_MODELS.get(language))
+        except Exception as e:
+            print("Word timing skipped:", repr(e))
+        share = 18 / len(timing)
+        for i, speaker in enumerate(timing if align_model is not None else []):
+            audio = left if speaker == "Others" else right
             try:
                 with stage(speaker + " word timing"):
                     segments = whisperx.align(
-                        segments, align_model, align_meta, audio, "cpu",
-                        progress_callback=lambda pct, base=base, label=label, step=step: set_state(
-                            status, "Working", base + 36 + pct * 9 / 100, label, step, resumed),
+                        part_segments(saved[speaker][1]), align_model, align_meta, audio, "cpu",
+                        progress_callback=lambda pct, base=82 + i * share: set_state(
+                            status, "Working", base + pct * share / 100, label, 4, resumed),
                     )["segments"]
+                write_part(parts[speaker], language, part_rows(segments, speaker))
+                saved[speaker] = read_part(parts[speaker])
             except Exception as e:
                 print("Word timing failed for", speaker, ":", repr(e))
-        part = []
-        for s in segments:
-            text = " ".join(str(s.get("text", "")).split())
-            if text and s.get("start") is not None and s.get("end") is not None:
-                part.append("%.3f\t%.3f\t%s\t%s" % (s["start"], s["end"], speaker, text))
-        write_part(parts[speaker], language, part)
-        rows += part
+        align_model = align_meta = None
 
+    rows = saved["Others"][1] + saved["Me"][1]
     cleaned = remove_echo(rows)
     print("Echo of others left out of Me: %d lines changed or removed" % len(set(rows) - set(cleaned)))
     rows = cleaned

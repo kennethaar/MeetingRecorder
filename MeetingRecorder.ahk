@@ -3,7 +3,7 @@
 Persistent
 ; Set before the first window: windows, message boxes and toasts use the tray icon (#8).
 TraySetIcon(A_ScriptDir "\MeetingRecorder.ico")
-AppVersion := "0.15.0"
+AppVersion := "0.15.1"
 AppDir := EnvGet("LOCALAPPDATA") "\MeetingRecorder"
 DirCreate(AppDir)
 ; What the app, Backend.ps1 and the capture engine did, to find out what went wrong (#21).
@@ -1015,7 +1015,7 @@ MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micNam
  g.AddText("vLevelHint x+8 yp-4 w132","Talk to test it")
  ; Speech model (#15): Fast (turbo) unless Accurate (large-v3) is stored.
  g.AddText("xm y+12 w440","Transcribe with")
- g.AddDropDownList("vModel y+4 w440 Choose" (model = "large-v3" ? 2 : 1),["Fast - best for English","Accurate - slower, best for other languages"])
+ g.AddDropDownList("vModel y+4 w440 Choose" (model = "large-v3" ? 2 : 1),["Fast - English, about 3 times as long as the meeting","Accurate - other languages, about 5 times as long"])
  g.AddCheckbox("vStartup xm y+14 Checked" startup,"Start with Windows")
  g.AddCheckbox("vDetect y+8 Checked" detect,"Record when a Teams call starts")
  if outlook
@@ -1781,7 +1781,7 @@ HelpTopics() {
                 ["Saved.Hide", "Hide. Transcribing goes on."],
             ],
             view: "Saved",
-            more: "Rename also renames the transcript. It is not there while the recording is being transcribed. Others is what you heard. Me is your microphone. If your microphone also heard others from your speakers, that echo is left out of Me. Getting ready takes a few minutes, so the bar moves by itself until there is a percent. If transcribing stops, Try again picks up where it stopped: a finished part is kept. Transcribe again replaces the transcript you have. To get this window back, choose the recording under Recordings in the tray menu. The transcript is saved next to the recording, as a .txt file and as an .srt subtitle file for a media player. A pause of 2 seconds starts a new paragraph with its own time. If the recording is named after an Outlook meeting, its title and the names of the people invited help spell names right. They are kept in %LOCALAPPDATA%\MeetingRecorder\meetings.ini. The first time, the app downloads the transcriber, about 5 GB. If PodcastClipper's WhisperX is on this PC, that one is used. Each speech model is downloaded the first time it is used; the window shows how much is done and the time left. A meeting in a new language also needs a word-timing model. It downloads in the background while the transcript is made, so until it is there, the times are less exact. Each try is written down in %LOCALAPPDATA%\MeetingRecorder\transcribe.ini.log. Fast suits English and takes about as long as the meeting lasted. For a meeting in another language, pick Accurate under Transcribe with in Settings; it takes about twice as long and needs more memory. With speakers instead of a headset, your microphone also hears the others, so some of their words can show up as Me.",
+            more: "Rename also renames the transcript. It is not there while the recording is being transcribed. Others is what you heard. Me is your microphone. If your microphone also heard others from your speakers, that echo is left out of Me. Getting ready takes a few minutes, so the bar moves by itself until there is a percent. If transcribing stops, Try again picks up where it stopped: a finished part is kept. Transcribe again replaces the transcript you have. To get this window back, choose the recording under Recordings in the tray menu. The transcript is saved next to the recording, as a .txt file and as an .srt subtitle file for a media player. A pause of 2 seconds starts a new paragraph with its own time. If the recording is named after an Outlook meeting, its title and the names of the people invited help spell names right. They are kept in %LOCALAPPDATA%\MeetingRecorder\meetings.ini. The first time, the app downloads the transcriber, about 5 GB. If PodcastClipper's WhisperX is on this PC, that one is used. Each speech model is downloaded the first time it is used; the window shows how much is done and the time left. A meeting in a new language also needs a word-timing model. It downloads in the background while the transcript is made, so until it is there, the times are less exact. Each try is written down in %LOCALAPPDATA%\MeetingRecorder\transcribe.ini.log. Fast suits English and takes about 3 times as long as the meeting. For a meeting in another language, pick Accurate under Transcribe with in Settings; it takes about 5 times as long. If the PC runs low on memory, it slows down instead of stopping. With speakers instead of a headset, your microphone also hears the others, so some of their words can show up as Me.",
         },
         {
             id: "tray",
