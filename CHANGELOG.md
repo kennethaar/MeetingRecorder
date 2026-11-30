@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0 - 2026-11-30
+
+- Record a meeting: the panel shows two sound bars while you record, one for
+  Others and one for Me, so you can see that both sides are recorded. If a bar
+  stays empty while someone talks, that side is not reaching the recording (#24).
+
 ## 0.14.0 - 2026-11-30
 
 - Record a meeting: Rename gives a recording the right name, while you record

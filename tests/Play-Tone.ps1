@@ -1,8 +1,9 @@
 # Lists the active output devices, or plays a quiet tone on one of them (#13).
-# Usage: powershell -File tests\Play-Tone.ps1 -Deps <backend-2.2.1 folder> [-Device <id> -Seconds 2]
+# Usage: powershell -File tests\Play-Tone.ps1 -Deps <backend-2.2.1 folder> [-Device <id> -Seconds 2 -Ended <file>]
 # Without -Device it prints one line per active output device: <id><TAB><name>, the Windows
 # default communication device marked with a * before the name.
-param([Parameter(Mandatory)][string]$Deps, [string]$Device, [double]$Seconds = 2)
+# -Ended: a file that gets the Windows tick count (as A_TickCount) the moment the tone stops (#24).
+param([Parameter(Mandatory)][string]$Deps, [string]$Device, [double]$Seconds = 2, [string]$Ended)
 $ErrorActionPreference = 'Stop'
 [Reflection.Assembly]::LoadFrom((Join-Path $Deps 'NAudio.core.dll')) | Out-Null
 [Reflection.Assembly]::LoadFrom((Join-Path $Deps 'NAudio.wasapi.dll')) | Out-Null
@@ -24,4 +25,5 @@ try {
     $out.Play()
     Start-Sleep -Milliseconds ([int]($Seconds * 1000))
     $out.Stop()
+    if ($Ended) { [IO.File]::WriteAllText($Ended, [string][uint32][Environment]::TickCount) }
 } finally { $out.Dispose(); $d.Dispose(); $devices.Dispose() }

@@ -14,15 +14,32 @@ using NAudio.CoreAudioApi;
 public sealed class AudioFeed : IWaveProvider {
  readonly BufferedWaveProvider buffer; readonly int target; readonly int block;
  long dropped, lost; byte[] scratch=new byte[0];
+ readonly int bits; readonly bool isFloat; readonly object peakLock=new object(); float peak;
+ static readonly Guid FloatFormat=new Guid("00000003-0000-0010-8000-00aa00389b71");
  public AudioFeed(WaveFormat format){
   buffer=new BufferedWaveProvider(format){BufferDuration=TimeSpan.FromSeconds(60),ReadFully=true,DiscardOnBufferOverflow=true};
   target=format.AverageBytesPerSecond; block=format.BlockAlign;
+  bits=format.BitsPerSample;
+  isFloat=format.Encoding==WaveFormatEncoding.IeeeFloat || (format is WaveFormatExtensible && ((WaveFormatExtensible)format).SubFormat==FloatFormat);
  }
  public WaveFormat WaveFormat {get{return buffer.WaveFormat;}}
  public void Add(byte[] data,int offset,int count){
   int room=buffer.BufferLength-buffer.BufferedBytes;
   if(count>room)Interlocked.Add(ref lost,count-room);
   buffer.AddSamples(data,offset,count);
+  float p=Loudest(data,offset,count);
+  lock(peakLock){if(p>peak)peak=p;}
+ }
+ // #24: the loudest sample since the last call, for the panel's bars. Measured as the sound comes
+ // in, not as it is written 0.3 s later, so the bars keep up with the call.
+ public float TakePeak(){lock(peakLock){float p=peak;peak=0;return p;}}
+ float Loudest(byte[] d,int o,int n){
+  float p=0,a;int end=o+n;
+  if(isFloat && bits==32){for(int i=o;i+3<end;i+=4){a=Math.Abs(BitConverter.ToSingle(d,i));if(a>p)p=a;}}
+  else if(bits==16){for(int i=o;i+1<end;i+=2){a=Math.Abs(BitConverter.ToInt16(d,i)/32768f);if(a>p)p=a;}}
+  else if(bits==24){for(int i=o;i+2<end;i+=3){a=Math.Abs(((d[i]<<8)|(d[i+1]<<16)|(d[i+2]<<24))/2147483648f);if(a>p)p=a;}}
+  else if(bits==32){for(int i=o;i+3<end;i+=4){a=Math.Abs(BitConverter.ToInt32(d,i)/2147483648f);if(a>p)p=a;}}
+  return Math.Min(1f,p);
  }
  public int Read(byte[] data,int offset,int count){
   int extra=buffer.BufferedBytes-count-target;
@@ -139,12 +156,22 @@ public static class CaptureEngine {
   Array.Clear(left,0,n);
   foreach(var o in outs){o.Samples.Read(one,0,n);for(int i=0;i<n;i++)left[i]+=one[i];}
  }
+ // #24: how loud Others and Me are just now, for the panel's bars, from what goes into the file.
+ // 0-100 over -60..0 dB, so speech fills most of a bar and room noise stays near 0.
+ static int Level(float peak){if(peak<=0.001f)return 0;return (int)Math.Max(0,Math.Min(100,Math.Round((20*Math.Log10(peak)+60)/60*100)));}
+ // "<others> <me>" at a fixed width, rewritten in place every 50 ms, so a read never sees half a
+ // line. Each value is the loudest of the last 50 ms; the app reads it as often.
+ static void WriteLevels(FileStream f,float others,float me){
+  if(f==null)return;
+  try{byte[] b=System.Text.Encoding.ASCII.GetBytes(string.Format("{0,3} {1,3}",Level(others),Level(me)));f.Position=0;f.Write(b,0,b.Length);f.Flush();}catch{}
+ }
  public static void Run(string output,string status,string stop,int parent){Run(output,status,stop,parent,"");}
  public static void Run(string output,string status,string stop,int parent,string micId){
   stateFile=status; stopping=false; failure="";
   logFile=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(status)),"MeetingRecorder.log");
   Mic mic=null;List<Output> outs=new List<Output>();MMDeviceEnumerator devices=null;
-  FileStream file=null; long bytes=0; bool started=false; Stopwatch clock=new Stopwatch();
+  FileStream file=null,levels=null; long bytes=0; bool started=false; Stopwatch clock=new Stopwatch();
+  string levelFile=status+".levels";
   try{
    devices=new MMDeviceEnumerator();
    var md=PickMic(devices,micId,null);
@@ -170,6 +197,8 @@ public static class CaptureEngine {
    string speakers=string.Join(", ",names.ToArray());
    started=true;clock.Start();Status("Recording",mic.Device.FriendlyName+" / "+speakers);
    float[] left=new float[4800],right=new float[4800],one=new float[4800];byte[] pcm=new byte[19200];long frames=0;long checkpoint=0;
+   try{levels=new FileStream(levelFile,FileMode.Create,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete);}catch(Exception ex){Log("No sound levels for the panel: "+ex.Message);}
+   long levelTick=0;
    Stopwatch noMic=null,lastTry=null; string goneId=null;
    while(!File.Exists(stop)){
     if(failure!="")throw new Exception(failure);
@@ -188,6 +217,11 @@ public static class CaptureEngine {
     }
     if(outs.TrueForAll(o=>o.Gone))throw new Exception("An audio device disconnected.");
     if(clock.Elapsed.TotalHours>=5){failure="Five-hour draft limit reached. Start a new recording.";break;}
+    if(clock.ElapsedMilliseconds-levelTick>=50){
+     float othersNow=0;foreach(var o in outs)othersNow=Math.Max(othersNow,o.Feed.TakePeak());
+     float meNow=mic==null?0:mic.Feed.TakePeak();
+     WriteLevels(levels,othersNow,meNow);levelTick=clock.ElapsedMilliseconds;
+    }
     // Clock-paced output keeps silence in the file. Device-clock drift remains a validation gate.
     long target=(long)(Math.Max(0,clock.Elapsed.TotalSeconds-0.30)*48000);
     int n=(int)Math.Min(4800,target-frames);
@@ -211,6 +245,8 @@ public static class CaptureEngine {
   }catch(Exception ex){failure=ex.Message;}
   finally{
    stopping=true;
+   if(levels!=null){try{levels.Dispose();}catch{}}
+   try{File.Delete(levelFile);}catch{}
    CloseMic(mic);
    foreach(var o in outs){string note=o.Feed.Note(Name(o.Device));if(note!="")Log("Kept recording: "+note);try{o.Capture.Dispose();}catch{} try{o.Device.Dispose();}catch{}}
    try{if(file!=null){Header(file,bytes);file.Dispose();}}catch(Exception ex){failure="Write/finalization failed: "+ex.Message;try{file.Dispose();}catch{}}

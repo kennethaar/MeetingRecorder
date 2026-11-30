@@ -3,7 +3,7 @@
 Persistent
 ; Set before the first window: windows, message boxes and toasts use the tray icon (#8).
 TraySetIcon(A_ScriptDir "\MeetingRecorder.ico")
-AppVersion := "0.14.0"
+AppVersion := "0.15.0"
 AppDir := EnvGet("LOCALAPPDATA") "\MeetingRecorder"
 DirCreate(AppDir)
 ; What the app, Backend.ps1 and the capture engine did, to find out what went wrong (#21).
@@ -87,6 +87,7 @@ DirCreate(Folder)
 RunWait(PSCommand("Recover") " -Output " Q(Folder),, "Hide")
 Repair()
 SetTimer(Poll, 200)
+SetTimer(PollLevels, 50)
 SetTimer(DetectCall, 2000)
 if !FileExist(Config) {
  MsgBox("Meeting Recorder records your calls on this PC. Start or stop with " ShortcutText() ".`n`nWhen a Teams call starts, it starts recording at once. Click Discard if you do not want it.`n`nMuting yourself in the call may not mute the recording. Others are not told that you record, so follow the rules where you work.", "Welcome to Meeting Recorder", "Iconi")
@@ -106,6 +107,11 @@ MakePanel() {
  g.SetFont("s9 w400 c595959")
  g.AddText("vHint y+2 w280 +0x4000", "")
  g.AddLink("vName y+2 w280 Hidden", "")   ; while recording: the name and Rename (#25)
+ ; While recording: how loud Others and Me are (#24). LayoutPanel places them.
+ for row in ["Others","Me"] {
+  g.AddText("v" row "Label xm w44 Hidden", row)
+  g.AddProgress("v" row " x+6 w230 h10 Range0-101 Hidden", 0)
+ }
  g.SetFont("s10 cDefault")
  g.AddButton("vAction xm y+10 w136 Default", "Start")
  g.AddButton("vSettings x+8 w136", "Settings")
@@ -122,8 +128,44 @@ LayoutPanel(g) {
   g["Name"].GetPos(,,,&h)
   y += h
  }
+ if g["Others"].Visible
+  for row in ["Others","Me"] {
+   g[row "Label"].Move(,y += row = "Others" ? 8 : 4)
+   g[row "Label"].GetPos(,,,&h)
+   g[row].Move(,y + (h - 10)//2)
+   y += h
+  }
  for name in ["Action","Settings","NotNow"]
   g[name].Move(,y + 10)
+}
+; The sound bars while recording (#24). levels is "<others> <me>", 0-100 each, from the capture
+; engine; anything else shows empty bars.
+SetPanelLevels(g, show, levels) {
+ others := 0, me := 0
+ if RegExMatch(levels, "^\s*(\d+)\s+(\d+)\s*$", &v)
+  others := Min(100, Integer(v[1])), me := Min(100, Integer(v[2]))
+ ; Windows slides a bar up to a higher value, which made the bars lag. Going one past and back
+ ; down shows the value at once (the range goes to 101 for that).
+ for name, value in Map("Others",others,"Me",me)
+  if g[name].Value != value
+   g[name].Value := value + 1, g[name].Value := value
+ if g["Others"].Visible = show
+  return
+ for name in ["OthersLabel","Others","MeLabel","Me"]
+  g[name].Visible := show
+ LayoutPanel(g)
+ if DllCall("IsWindowVisible","Ptr",g.Hwnd)
+  g.Show("NoActivate AutoSize")
+}
+; The sound bars follow the call every 50 ms; the rest of the panel moves with Poll (#24). A read
+; that fails keeps the last levels, so the bars do not flicker.
+PollLevels() {
+ global Panel, State, StatusPath
+ static levels := ""
+ if State != "Recording"
+  levels := ""
+ else try levels := FileRead(StatusPath ".levels")
+ SetPanelLevels(Panel, State = "Recording" || State = "Starting", levels)
 }
 ; Shows or hides the panel's name line, and fits the panel to it when it is on screen.
 SetPanelName(g, show, title) {
@@ -1645,10 +1687,10 @@ HelpTopics() {
             id: "record",
             title: "Record a meeting",
             words: "start stop record call meeting audio shortcut panel timer microphone speaker headset sound others silent",
-            what: "Records your call to a WAV file. The left channel is what you hear on every speaker and headset. The right channel is your microphone.",
+            what: "Records your call to a WAV file. Left is what you hear, right is your microphone.",
             steps: [
                 "Press Ctrl + Alt + R, or click Start.",
-                "When the timer runs, the recording has begun.",
+                "When the timer runs and the bars move, it records.",
                 "Press the shortcut again, or click Stop, to save.",
             ],
             keys: [["Ctrl + Alt + R", "Start or stop. You can change it in Settings."]],
@@ -1656,11 +1698,13 @@ HelpTopics() {
                 ["Panel.Status", "Status and recording time"],
                 ["Panel.Hint", "The shortcut, or what to do next"],
                 ["?Panel.Name", "The name. Click Rename to change it"],
+                ["?Panel.Others", "Sound from the call"],
+                ["?Panel.Me", "Sound from you"],
                 ["Panel.Action", "Start or stop recording"],
                 ["Panel.Settings", "Open settings"],
             ],
             view: "Panel",
-            more: "Rename lets you type a name, or pick one of today's meetings from Outlook. The file gets the name when it is saved. Muting yourself in the call may not mute this recording. Other people are not told that you record. Follow the recording rules where you work. A recording stops by itself after five hours.",
+            more: "What you hear comes from every speaker and headset. The Others bar moves when the call makes sound, the Me bar when your microphone hears you. If one stays empty while someone talks, that side is not recorded: check the speaker or microphone in Windows, and the microphone in Settings. Rename lets you type a name, or pick one of today's meetings from Outlook. The file gets the name when it is saved. Muting yourself in the call may not mute this recording. Other people are not told that you record. Follow the recording rules where you work. A recording stops by itself after five hours.",
         },
         {
             id: "teams",

@@ -21,7 +21,8 @@ Tests := [
     ["In-app changelog copy is current", TestWhatsNewCurrent],
     ["Recovery repairs partial recordings", TestRecovery],
     ["Audio backend setup reaches Ready on .NET 4.8 (#4)", TestBackendSetup],
-    ["Others is recorded from whichever speaker plays the call (#13)", TestOthersFromAnySpeaker],
+    ["Others is recorded from whichever speaker plays the call, and its level is reported (#13, #24)", TestOthersFromAnySpeaker],
+    ["The panel shows how loud Others and Me are while recording (#24)", TestPanelLevels],
     ["Settings lets you pick the microphone and shows how loud it is (#14)", TestMicSettings],
     ["Recording uses the chosen microphone, or the Windows default when it is missing (#14)", TestMicRecording],
     ["Clock drift or a busy PC never ends a recording (#22)", TestDriftKeepsRecording],
@@ -248,12 +249,32 @@ TestOthersFromAnySpeaker() {
                 . " -Stop " Q(stop) " -ParentId " DllCall("GetCurrentProcessId"), , "Hide", &pid)
             state := WaitState(status, "Recording", 30000)
             Check(state = "Recording", s.name ": recording did not start: " state " " IniRead(status, "Capture", "Detail", ""))
-            RunWait(PowerShell() " -File " Q(Root "\tests\Play-Tone.ps1") " -Deps " Q(deps) " -Device " Q(s.id) " -Seconds 2", , "Hide")
+            ; #24: while it records, the engine says how loud Others and Me are, for the panel's bars.
+            Run(PowerShell() " -File " Q(Root "\tests\Play-Tone.ps1") " -Deps " Q(deps) " -Device " Q(s.id) " -Seconds 2 -Ended " Q(tmp "\ended" A_Index ".txt"), , "Hide", &tone)
+            ; The bar lagged behind the sound: it must fall back soon after the tone ends.
+            loudest := -1, levels := "", ended := 0, fell := 0, endedFile := tmp "\ended" A_Index ".txt"
+            start := A_TickCount
+            while !fell && A_TickCount - start < 15000 && (ProcessExist(tone) || !ended || A_TickCount - ended <= 2000) {
+                if !ended && FileExist(endedFile)
+                    try ended := Integer(FileRead(endedFile))
+                try levels := FileRead(status ".levels")
+                if RegExMatch(levels, "^\s*(\d+)\s+(\d+)$", &m) && m[1] <= 100 && m[2] <= 100 {
+                    loudest := Max(loudest, m[1])
+                    if ended && m[1] < 20
+                        fell := A_TickCount
+                }
+                Sleep(10)
+            }
+            Check(loudest >= 40, s.name ": the Others level was " loudest " while a tone played (last read '" levels "'), expected 40 or more of 100")
+            Check(ended, s.name ": the tone did not say when it ended")
+            Check(fell && fell - ended <= 150, s.name ": the Others level took " (fell ? fell - ended " ms" : "over 2 s") " to fall after the tone ended, expected 150 ms or less")
+            ProcessWaitClose(tone, 5)
             FileAppend("", stop)
             state := WaitState(status, "Saved", 15000)
             Check(state = "Saved", s.name ": recording was not saved: " state " " IniRead(status, "Capture", "Detail", ""))
             peak := ChannelPeak(StrReplace(wav, ".partial.wav", ".wav"), 0)
             Check(peak > 1000, "Others was silent (peak " peak ") while " s.name " played a tone")
+            Check(!FileExist(status ".levels"), "The levels are left behind after the recording ended")
         }
     } finally {
         EnvSet("LOCALAPPDATA", oldAppData)
@@ -261,6 +282,41 @@ TestOthersFromAnySpeaker() {
             ProcessClose(pid)
         try DirDelete(tmp, true)
     }
+}
+
+; #24: the user could not see that both sides were being recorded. While recording, the panel shows
+; a labelled bar for Others above one for Me, under the name and above the buttons. When it is not
+; recording the bars go away and the buttons move back up.
+TestPanelLevels() {
+    p := MakePanel()
+    try {
+        p["Action"].GetPos(, &idleY)
+        SetPanelName(p, true, "Budget")
+        cases := [["62 5", 62, 5], ["", 0, 0], ["garbage", 0, 0], ["100 0", 100, 0]]
+        for c in cases {
+            SetPanelLevels(p, true, c[1])
+            for name in ["OthersLabel", "Others", "MeLabel", "Me"]
+                Check(p[name].Visible, "'" c[1] "': " name " is not on the panel while recording")
+            Check(p["OthersLabel"].Text = "Others" && p["MeLabel"].Text = "Me", "The bars are labelled '" p["OthersLabel"].Text "' and '" p["MeLabel"].Text "'")
+            Check(p["Others"].Value = c[2] && p["Me"].Value = c[3], "'" c[1] "' shows Others " p["Others"].Value " and Me " p["Me"].Value ", expected " c[2] " and " c[3])
+        }
+        p["Name"].GetPos(, &nameY, , &nameH)
+        p["Others"].GetPos(, &othersY, , &othersH)
+        p["OthersLabel"].GetPos(&labelX, &labelY, &labelW, &labelH)
+        p["Others"].GetPos(&barX)
+        p["Me"].GetPos(, &meY, , &meH)
+        p["Action"].GetPos(, &actionY)
+        Check(nameY + nameH <= othersY && othersY + othersH <= meY && meY + meH < actionY,
+            "The bars must sit under the name, Others above Me, above the buttons")
+        Check(labelX + labelW <= barX && Abs((labelY + labelH / 2) - (othersY + othersH / 2)) <= 3,
+            "The Others label must be left of its bar, on the same line")
+        SetPanelName(p, false, "")
+        SetPanelLevels(p, false, "")
+        for name in ["OthersLabel", "Others", "MeLabel", "Me"]
+            Check(!p[name].Visible, name " stays on the panel when it is not recording")
+        p["Action"].GetPos(, &y)
+        Check(y = idleY, "The buttons did not move back up after recording (" y ", was " idleY ")")
+    } finally p.Destroy()
 }
 
 ; #14: Windows moved its default microphone to a Bluetooth headset when it connected, so Me was
@@ -1170,6 +1226,7 @@ TestWindowLayout() {
     }
     p := MakePanel()
     SetPanelName(p, true, "")
+    SetPanelLevels(p, true, "62 5")
     windows.Push(["Panel, recording", p])
     windows.Push(["Rename", MakeRename("Weekly planning with the product team and the design group", [{subject: "Budget", allDay: false}])])
     windows.Push(["Recording saved", MakeNotice(wav, "Saved", "")])

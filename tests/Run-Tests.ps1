@@ -18,7 +18,7 @@ $functions = 'HelpTopics', 'TeamsCallActive', 'RegQword', 'PickMeeting', 'ComDat
     'SaveMeetingHint', 'MeetingHint', 'BuildRecordingsMenu', 'RecentRecordings', 'RecentLabel',
     'ShowSteps', 'TranscribeTip', 'TranscribeStatusText','RingBitmap', 'TrayRingIcon', 'StartGdiplus', 'SetMarquee',
     'MicList', 'MicChoice', 'MicMeterOpen', 'MicMeterPeak', 'MicMeterClose', 'MicName', 'MicMuted', 'ShowLevel', 'ModelChoice',
-    'CallAction', 'StartAgain', 'RecordingLines', 'NameLine', 'NoticeName', 'MakeRename', 'RenameRecording', 'CleanTitle', 'SetPanelName', 'LayoutPanel', 'DiscardRecording', 'ReplaceNotice', 'WriteLog', 'SetStartWithWindows'
+    'CallAction', 'StartAgain', 'RecordingLines', 'NameLine', 'NoticeName', 'MakeRename', 'RenameRecording', 'CleanTitle', 'SetPanelName', 'SetPanelLevels', 'LayoutPanel', 'DiscardRecording', 'ReplaceNotice', 'WriteLog', 'SetStartWithWindows'
 $code = foreach ($name in $functions) {
     $m = [regex]::Match($app, "(?ms)^$name\([^)\r\n]*\) \{.*?^\}")
     if ($m.Success) { $m.Value } else { "$name(*) {`n    throw Error(`"No $name() function in MeetingRecorder.ahk`")`n}" }
