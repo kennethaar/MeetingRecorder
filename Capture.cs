@@ -7,6 +7,44 @@ using NAudio.Wave;
 using NAudio.Wave.SampleProviders;
 using NAudio.CoreAudioApi;
 
+// The audio one device has delivered and the engine has not written yet (#22). The device runs on
+// its own clock and the engine on the PC's, so they drift apart. Instead of filling up and ending
+// the recording, it stays in step: when more than a second waits, each read leaves out up to 1% of
+// the oldest audio. A PC too busy to read loses what does not fit, never the recording.
+public sealed class AudioFeed : IWaveProvider {
+ readonly BufferedWaveProvider buffer; readonly int target; readonly int block;
+ long dropped, lost; byte[] scratch=new byte[0];
+ public AudioFeed(WaveFormat format){
+  buffer=new BufferedWaveProvider(format){BufferDuration=TimeSpan.FromSeconds(60),ReadFully=true,DiscardOnBufferOverflow=true};
+  target=format.AverageBytesPerSecond; block=format.BlockAlign;
+ }
+ public WaveFormat WaveFormat {get{return buffer.WaveFormat;}}
+ public void Add(byte[] data,int offset,int count){
+  int room=buffer.BufferLength-buffer.BufferedBytes;
+  if(count>room)Interlocked.Add(ref lost,count-room);
+  buffer.AddSamples(data,offset,count);
+ }
+ public int Read(byte[] data,int offset,int count){
+  int extra=buffer.BufferedBytes-count-target;
+  if(extra>0){
+   int skip=Math.Min(extra,count/100);skip-=skip%block;
+   if(skip>0){if(scratch.Length<skip)scratch=new byte[skip];buffer.Read(scratch,0,skip);dropped+=skip;}
+  }
+  return buffer.Read(data,offset,count);
+ }
+ double Seconds(long bytes){return (double)bytes/buffer.WaveFormat.AverageBytesPerSecond;}
+ public double DroppedSeconds {get{return Seconds(Interlocked.Read(ref dropped));}}
+ public double LostSeconds {get{return Seconds(Interlocked.Read(ref lost));}}
+ public double BufferedSeconds {get{return Seconds(buffer.BufferedBytes);}}
+ // For the log: what it took to keep this device in step, or "" when nothing.
+ public string Note(string name){
+  string text="";
+  if(DroppedSeconds>=0.05)text+=string.Format(System.Globalization.CultureInfo.InvariantCulture,"left out {0:0.0} s of {1} to keep it in step with the PC clock",DroppedSeconds,name);
+  if(LostSeconds>=0.05)text+=(text==""?"":"; ")+string.Format(System.Globalization.CultureInfo.InvariantCulture,"lost {0:0.0} s of {1} while the PC was too busy",LostSeconds,name);
+  return text;
+ }
+}
+
 public static class CaptureEngine {
  static volatile bool stopping;
  static volatile string failure = "";
@@ -33,11 +71,11 @@ public static class CaptureEngine {
   public WaveFormat WaveFormat {get;private set;}
   public int Read(float[] b,int o,int n){int ch=source.WaveFormat.Channels; if(scratch.Length<n*ch)scratch=new float[n*ch]; int got=source.Read(scratch,0,n*ch)/ch; for(int i=0;i<got;i++){float sum=0;for(int c=0;c<ch;c++)sum+=scratch[i*ch+c];b[o+i]=sum/ch;}return got;}
  }
- static ISampleProvider Provider(BufferedWaveProvider b){return new WdlResamplingSampleProvider(new Mono(b.ToSampleProvider()),48000);}
+ static ISampleProvider Provider(AudioFeed b){return new WdlResamplingSampleProvider(new Mono(b.ToSampleProvider()),48000);}
  // One active speaker or headset (#13). Others is the mix of all of them, because Teams may play
  // the call on any of them, not only on the Windows default communication device.
  sealed class Output {
-  public MMDevice Device; public WasapiLoopbackCapture Capture; public ISampleProvider Samples; public volatile bool Gone; public bool Logged;
+  public MMDevice Device; public WasapiLoopbackCapture Capture; public AudioFeed Feed; public ISampleProvider Samples; public volatile bool Gone; public bool Logged;
  }
  static List<Output> OpenOutputs(MMDeviceEnumerator devices){
   var outs=new List<Output>();
@@ -45,11 +83,11 @@ public static class CaptureEngine {
    var o=new Output{Device=d};
    try{
     o.Capture=new WasapiLoopbackCapture(d);
-    var buffer=new BufferedWaveProvider(o.Capture.WaveFormat){BufferDuration=TimeSpan.FromSeconds(10),ReadFully=true};
-    o.Capture.DataAvailable+=(s,e)=>{try{buffer.AddSamples(e.Buffer,0,e.BytesRecorded);}catch(Exception ex){failure="Output buffer: "+ex.Message;}};
+    var feed=o.Feed=new AudioFeed(o.Capture.WaveFormat);
+    o.Capture.DataAvailable+=(s,e)=>feed.Add(e.Buffer,0,e.BytesRecorded);
     // A speaker that drops out (a headset going to sleep) leaves the others recording.
     o.Capture.RecordingStopped+=(s,e)=>{if(!stopping)o.Gone=true;};
-    o.Samples=Provider(buffer);
+    o.Samples=Provider(feed);
     outs.Add(o);
    }catch(Exception ex){Log("Cannot record from "+Name(d)+": "+ex.Message);try{if(o.Capture!=null)o.Capture.Dispose();}catch{} d.Dispose();}
   }
@@ -58,7 +96,7 @@ public static class CaptureEngine {
  // The microphone for Me (#14): the one chosen in Settings, or the Windows default when it is not
  // there. If it drops out during a recording, the Windows default takes over instead of stopping.
  sealed class Mic {
-  public MMDevice Device; public WasapiCapture Capture; public ISampleProvider Samples; public volatile bool Gone;
+  public MMDevice Device; public WasapiCapture Capture; public AudioFeed Feed; public ISampleProvider Samples; public volatile bool Gone;
  }
  static MMDevice PickMic(MMDeviceEnumerator devices,string id,string notId){
   if(!string.IsNullOrEmpty(id)){
@@ -74,14 +112,15 @@ public static class CaptureEngine {
  static Mic OpenMic(MMDevice d){
   var m=new Mic{Device=d};
   m.Capture=new WasapiCapture(d);
-  var buffer=new BufferedWaveProvider(m.Capture.WaveFormat){BufferDuration=TimeSpan.FromSeconds(10),ReadFully=true};
-  m.Capture.DataAvailable+=(s,e)=>{try{buffer.AddSamples(e.Buffer,0,e.BytesRecorded);}catch(Exception ex){failure="Microphone buffer: "+ex.Message;}};
+  var feed=m.Feed=new AudioFeed(m.Capture.WaveFormat);
+  m.Capture.DataAvailable+=(s,e)=>feed.Add(e.Buffer,0,e.BytesRecorded);
   m.Capture.RecordingStopped+=(s,e)=>{if(!stopping)m.Gone=true;};
-  m.Samples=Provider(buffer);
+  m.Samples=Provider(feed);
   return m;
  }
  static void CloseMic(Mic m){
   if(m==null)return;
+  string note=m.Feed.Note("microphone "+Name(m.Device));if(note!="")Log("Kept recording: "+note);
   try{m.Capture.StopRecording();}catch{}
   try{m.Capture.Dispose();}catch{}
   try{m.Device.Dispose();}catch{}
@@ -173,7 +212,7 @@ public static class CaptureEngine {
   finally{
    stopping=true;
    CloseMic(mic);
-   foreach(var o in outs){try{o.Capture.Dispose();}catch{} try{o.Device.Dispose();}catch{}}
+   foreach(var o in outs){string note=o.Feed.Note(Name(o.Device));if(note!="")Log("Kept recording: "+note);try{o.Capture.Dispose();}catch{} try{o.Device.Dispose();}catch{}}
    try{if(file!=null){Header(file,bytes);file.Dispose();}}catch(Exception ex){failure="Write/finalization failed: "+ex.Message;try{file.Dispose();}catch{}}
    if(devices!=null)devices.Dispose();
   }

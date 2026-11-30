@@ -3,7 +3,7 @@
 Persistent
 ; Set before the first window: windows, message boxes and toasts use the tray icon (#8).
 TraySetIcon(A_ScriptDir "\MeetingRecorder.ico")
-AppVersion := "0.13.0"
+AppVersion := "0.13.1"
 AppDir := EnvGet("LOCALAPPDATA") "\MeetingRecorder"
 DirCreate(AppDir)
 ; What the app, Backend.ps1 and the capture engine did, to find out what went wrong (#21).
@@ -27,7 +27,8 @@ MicrophoneName := IniRead(Config, "Settings", "MicrophoneName", "")
 SpeechModel := IniRead(Config, "Settings", "Model", "large-v3-turbo") = "large-v3" ? "large-v3" : "large-v3-turbo"
 InCall := false        ; a Teams call is using the microphone
 ; The recording and the Teams call (#17): "Started" = started for a call, Keep recording or
-; Discard; "Ended" = the call ended while recording, Stop or Keep recording; "" = no question.
+; Discard; "Ended" = the call ended while recording, Stop or Keep recording; "Again" = started
+; again after the last part stopped early (#22); "" = no question.
 CallPhase := ""
 Discarding := false    ; Discard was clicked; the saved file goes to the Recycle Bin
 MeetingTitle := ""     ; the Outlook meeting for the current call, or ""
@@ -207,7 +208,7 @@ StopRecording(*) {
  ShowState()
 }
 Poll() {
- global State, Child, StatusPath, StartTick, Action, Latest, Config, Closing, CallPhase, MeetingTitle, Discarding, PanelWasVisible, Panel, TxState, TxPercent, TxStep, TxDetail
+ global State, Child, StatusPath, StartTick, Action, Latest, Config, Closing, CallPhase, MeetingTitle, Discarding, PanelWasVisible, Panel, TxState, TxPercent, TxStep, TxDetail, InCall
  if FileExist(StatusPath) {
   s := IniRead(StatusPath,"Capture","State","")
   detail := IniRead(StatusPath,"Capture","Detail","")
@@ -218,6 +219,7 @@ Poll() {
   if (s = "Saved" || s = "Incomplete") && (State = "Recording" || State = "Saving" || State = "Starting") {
    separator := InStr(detail," | ")
    wav := separator ? SubStr(detail,1,separator-1) : detail
+   prior := State   ; Saving when the user stopped it, Recording when it stopped by itself
    SetCallPhase("")
    ; Discard (#17): to the Recycle Bin, and the panel goes back to how it was. If that fails,
    ; the recording is kept and shown as saved.
@@ -240,6 +242,15 @@ Poll() {
    SetStatus(s = "Saved" ? "Recording saved" : "Recording incomplete", "Start or stop: " ShortcutText())
    Action.Text := "Start"
    OpenNotice(Latest, s, separator ? SubStr(detail,separator+3) : "")
+   if s = "Incomplete" && StartAgain(prior, InCall, false) {
+    AppLog("The recording stopped early during a Teams call: start again")
+    if Child
+     ProcessWaitClose(Child, 5)
+    Toggle()
+    if State = "Starting"
+     SetCallPhase("Again")
+    else AppLog("Could not start again while " State)
+   }
   } else if s = "Error" && State != "Attention required" {
    SetCallPhase(""), Discarding := false
    State := "Attention required"
@@ -1277,6 +1288,11 @@ CallAction(active, state) {
   return state = "Manual only" ? "Start" : ""
  return state = "Recording" || state = "Starting" ? "Ended" : ""
 }
+; A recording stopped by itself (not Stop or Discard) while a Teams call is on: start a new one at
+; once, so the rest of the call is not lost (#22).
+StartAgain(state, inCall, discard) {
+ return inCall && !discard && (state = "Recording" || state = "Starting")
+}
 ; The panel while recording. phase is CallPhase; other is the second button (Settings, or the
 ; Discard / Keep recording button that takes its place).
 RecordingLines(elapsed, shortcut, phase, title) {
@@ -1285,6 +1301,8 @@ RecordingLines(elapsed, shortcut, phase, title) {
   return {status: status, hint: "Started for the Teams call" (title = "" ? "" : " · " title), action: "Keep recording", other: "Discard"}
  if phase = "Ended"
   return {status: status, hint: "The Teams call ended. Stop to save.", action: "Stop", other: "Keep recording"}
+ if phase = "Again"
+  return {status: status, hint: "Started again: the last part stopped early", action: "Stop", other: "Settings"}
  return {status: status, hint: "Stop: " shortcut, action: "Stop", other: "Settings"}
 }
 SetCallPhase(phase) {
@@ -1293,8 +1311,8 @@ SetCallPhase(phase) {
  v := RecordingLines("", "", phase, "")
  Action.Text := v.action
  NotNow.Text := v.other
- NotNow.Visible := phase != ""
- SettingsButton.Visible := phase = ""
+ NotNow.Visible := v.other != "Settings"
+ SettingsButton.Visible := v.other = "Settings"
 }
 ActionClick(*) {
  global CallPhase
@@ -1488,7 +1506,7 @@ HelpTopics() {
                 ["?Panel.NotNow", "Discard the recording, or keep recording after the call ends"],
             ],
             view: "Panel",
-            more: "Discard moves the file to the Recycle Bin. A call is found when Teams uses your microphone. If classic Outlook is open, the file is named after the meeting that is on now. The app never starts Outlook. You can turn both off in Settings.",
+            more: "Discard moves the file to the Recycle Bin. If a recording stops early during a call, a new one starts at once. A call is found when Teams uses your microphone. If classic Outlook is open, the file is named after the meeting that is on now. The app never starts Outlook. You can turn both off in Settings.",
         },
         {
             id: "settings",

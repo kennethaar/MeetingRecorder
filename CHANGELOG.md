@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.1 - 2026-11-30
+
+- Record a meeting: long recordings no longer stop with "Buffer full". The app
+  keeps each speaker and microphone in step with the PC clock, and if a
+  recording still stops early during a Teams call, a new one starts at once
+  (#22).
+
 ## 0.13.0 - 2026-11-25
 
 - Settings: Start with Windows starts the app when you sign in to Windows. It

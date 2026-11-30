@@ -24,10 +24,12 @@ Tests := [
     ["Others is recorded from whichever speaker plays the call (#13)", TestOthersFromAnySpeaker],
     ["Settings lets you pick the microphone and shows how loud it is (#14)", TestMicSettings],
     ["Recording uses the chosen microphone, or the Windows default when it is missing (#14)", TestMicRecording],
+    ["Clock drift or a busy PC never ends a recording (#22)", TestDriftKeepsRecording],
     ["Settings lets you pick the speech model, Fast by default, and Transcribe uses it (#15)", TestModelSettings],
     ["Start with Windows is on by default and keeps a shortcut in the Startup folder (#20)", TestStartWithWindows],
     ["Teams call is found from microphone use (#5)", TestTeamsDetection],
     ["A Teams call is recorded at once: Keep or Discard, and kept if you never answer (#17)", TestCallRecordsAtOnce],
+    ["A recording that stops early during a Teams call starts again at once (#22)", TestCallRestartsAfterEarlyStop],
     ["Recording is named after the meeting running now (#5)", TestMeetingName],
     ["Outlook dates are read in any locale (#5)", TestComDate],
     ["Questions from the Recording saved window show on top of it (#6)", TestNoticeBoxOnTop],
@@ -398,6 +400,28 @@ TestMicRecording() {
     }
 }
 
+; Bug #22: a call recording ended after 75 minutes with "Output buffer: Buffer full". The speaker's
+; clock ran a little faster than the PC's, the 10-second buffer filled up and the error ended the
+; recording. Drift must never end a recording: the buffer stays in step by leaving out a little
+; audio, and a PC too busy to read loses only what did not fit.
+TestDriftKeepsRecording() {
+    appData := A_Temp "\MeetingRecorder-tests\appdata"
+    oldAppData := EnvGet("LOCALAPPDATA")
+    try {
+        EnvSet("LOCALAPPDATA", appData)
+        RunWait(PowerShell() " -File " Q(Root "\Backend.ps1") " -Mode Setup", , "Hide")
+    } finally EnvSet("LOCALAPPDATA", oldAppData)
+    out := RunOut(PowerShell() " -File " Q(Root "\tests\Feed-Drift.ps1") " -Deps " Q(appData "\MeetingRecorder\backend-2.2.1"))
+    Check(RegExMatch(out, "m)^fast-hour error=(.*) dropped=(\S+) lost=(\S+) lag=(\S+)", &f), "No result for a fast speaker:`n" out)
+    Check(f[1] = "none", "A speaker 0.3% fast for an hour ended the recording: " f[1])
+    Check(f[3] = 0, "A fast speaker lost " f[3] " s of audio that did not fit; it must be kept in step instead")
+    Check(f[2] >= 9.5 && f[2] <= 11, "0.3% fast for an hour must leave out about 10.8 s spread over the hour, left out " f[2] " s")
+    Check(f[4] <= 1.5, "Others must stay within 1.5 s of the PC clock, lags " f[4] " s")
+    Check(RegExMatch(out, "m)^stalled error=(.*) dropped=(\S+) lost=(\S+)", &s), "No result for a busy PC:`n" out)
+    Check(s[1] = "none", "A PC too busy to read ended the recording: " s[1])
+    Check(s[3] >= 30, "100 s fed into a buffer that holds 60 s must count the rest as lost, counted " s[3] " s")
+}
+
 WaitState(status, want, ms) {
     start := A_TickCount, state := "(no status)"
     while A_TickCount - start < ms {
@@ -485,6 +509,19 @@ TestCallRecordsAtOnce() {
     } finally {
         DirDelete(dir, true)
     }
+}
+
+; #22: a call recording stopped early (Buffer full) and the rest of the call was not recorded.
+; When a recording stops by itself during a Teams call, a new one starts at once and the panel
+; says so. Not when you stopped or discarded it, or when no call is on.
+TestCallRestartsAfterEarlyStop() {
+    for c in [["Recording", true, false, true], ["Starting", true, false, true], ["Saving", true, false, false]
+        , ["Recording", false, false, false], ["Recording", true, true, false]]
+        Check(StartAgain(c[1], c[2], c[3]) = c[4], "Stopped early while " c[1] (c[2] ? ", in a call" : ", no call")
+            . (c[3] ? ", discarding" : "") ": start again must be " (c[4] ? "yes" : "no"))
+    v := RecordingLines("00:00:04", "Ctrl + Alt + R", "Again", "Weekly sync")
+    Check(v.status " / " v.hint " / [" v.action "] [" v.other "]" = "Recording  00:00:04 / Started again: the last part stopped early / [Stop] [Settings]"
+        , "Started again: " v.status " / " v.hint " / [" v.action "] [" v.other "]")
 }
 
 SetMic(key, start, stop) {
