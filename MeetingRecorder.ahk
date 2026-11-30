@@ -3,7 +3,7 @@
 Persistent
 ; Set before the first window: windows, message boxes and toasts use the tray icon (#8).
 TraySetIcon(A_ScriptDir "\MeetingRecorder.ico")
-AppVersion := "0.13.2"
+AppVersion := "0.14.0"
 AppDir := EnvGet("LOCALAPPDATA") "\MeetingRecorder"
 DirCreate(AppDir)
 ; What the app, Backend.ps1 and the capture engine did, to find out what went wrong (#21).
@@ -30,6 +30,9 @@ InCall := false        ; a Teams call is using the microphone
 ; Discard; "Ended" = the call ended while recording, Stop or Keep recording; "Again" = started
 ; again after the last part stopped early (#22); "" = no question.
 CallPhase := ""
+RecPath := ""          ; the recording being made (.partial.wav)
+PendingTitle := ""     ; a name given with Rename while recording; used when it is saved (#25)
+RenameGui := "", RenameWhat := ""
 Discarding := false    ; Discard was clicked; the saved file goes to the Recycle Bin
 MeetingTitle := ""     ; the Outlook meeting for the current call, or ""
 MeetingPeople := ""    ; its attendees, for the transcript hint (#10)
@@ -58,6 +61,7 @@ SettingsButton := Panel["Settings"]
 SettingsButton.OnEvent("Click", Settings)
 NotNow := Panel["NotNow"]
 NotNow.OnEvent("Click", NotNowClick)
+Panel["Name"].OnEvent("Click", (*) => OpenRename("recording"))
 Panel.OnEvent("Close", (*) => Panel.Hide())
 OnMessage(0x0010, PreventRecordingClose)
 OnMessage(0x0232, RememberPosition)
@@ -101,11 +105,49 @@ MakePanel() {
  g.AddText("vStatus w280 +0x4000", "Getting ready...")
  g.SetFont("s9 w400 c595959")
  g.AddText("vHint y+2 w280 +0x4000", "")
+ g.AddLink("vName y+2 w280 Hidden", "")   ; while recording: the name and Rename (#25)
  g.SetFont("s10 cDefault")
  g.AddButton("vAction xm y+10 w136 Default", "Start")
  g.AddButton("vSettings x+8 w136", "Settings")
  g.AddButton("vNotNow xp yp w136 Hidden", "Not now")
+ LayoutPanel(g)
  return g
+}
+; The buttons go 10 px below the last line that shows.
+LayoutPanel(g) {
+ g["Hint"].GetPos(,&y,,&h)
+ y += h
+ if g["Name"].Visible {
+  g["Name"].Move(,y += 2)
+  g["Name"].GetPos(,,,&h)
+  y += h
+ }
+ for name in ["Action","Settings","NotNow"]
+  g[name].Move(,y + 10)
+}
+; Shows or hides the panel's name line, and fits the panel to it when it is on screen.
+SetPanelName(g, show, title) {
+ text := NameLine(title)
+ if g["Name"].Visible = show && g["Name"].Text = text
+  return
+ g["Name"].Text := text
+ g["Name"].Visible := show
+ LayoutPanel(g)
+ if DllCall("IsWindowVisible","Ptr",g.Hwnd)
+  g.Show("NoActivate AutoSize")
+}
+; The recording's name and a Rename link. Long names are cut short, since a link cannot end in ...
+NameLine(title) {
+ title := Trim(RegExReplace(RegExReplace(title,"[<>&]"," "),"\s+"," "))
+ if title = ""
+  title := "Recording"
+ if StrLen(title) > 32
+  title := RTrim(SubStr(title,1,31)) Chr(0x2026)
+ return title "  " Chr(0xB7) "  <a>Rename</a>"
+}
+; The name on the Recording saved window: with Rename, unless the recording is being transcribed.
+NoticeName(name, canRename) {
+ return canRename ? NameLine(name) : name
 }
 ; The two lines of the panel in a steady state.
 PanelLines(state, shortcut) {
@@ -139,7 +181,67 @@ ShowPanel(*) {
  x := IniRead(Config,"UI","X",20), y := IniRead(Config,"UI","Y",20)
  if (x < 0 || x > A_ScreenWidth - 100 || y < 0 || y > A_ScreenHeight - 60)
   x := 20, y := 20
- Panel.Show("NoActivate x" x " y" y)
+ Panel.Show("NoActivate AutoSize x" x " y" y)
+}
+; Rename (#25), from the panel while recording or from the Recording saved window. The window
+; takes focus only because the user clicked Rename.
+; what is "recording" (the panel) or the saved file (the Recording saved window).
+OpenRename(what) {
+ global RenameGui, RenameWhat, State, PendingTitle, RecPath, CalendarOn
+ if what = "recording" && State != "Recording" && State != "Starting"
+  return
+ if what = ""
+  return
+ RenameWhat := what
+ current := what = "recording" ? (PendingTitle != "" ? PendingTitle : RecordingTitle(StrReplace(RecPath,".partial.wav",".wav")).name) : RecordingTitle(what).name
+ if IsObject(RenameGui)
+  RenameGui.Destroy()
+ g := RenameGui := MakeRename(current, CalendarOn ? OutlookMeetings() : [])
+ g["Save"].OnEvent("Click", SaveRename)
+ g["Cancel"].OnEvent("Click", CloseRename)
+ g.OnEvent("Close", CloseRename)
+ g.OnEvent("Escape", CloseRename)
+ g.Show("AutoSize")
+ PostMessage(0x142, 0, 0xFFFF0000, g["NewName"])   ; CB_SETEDITSEL: select the name, ready to type over
+}
+CloseRename(*) {
+ global RenameGui
+ if IsObject(RenameGui)
+  RenameGui.Destroy()
+ RenameGui := ""
+}
+SaveRename(*) {
+ global RenameGui, RenameWhat, State, PendingTitle, CompletionWav, Completion, Latest, Config, AppDir
+ title := Trim(RenameGui["NewName"].Text)
+ CloseRename()
+ if title = ""
+  title := "Recording"
+ if RenameWhat = "recording" {
+  if State = "Recording" || State = "Starting" {
+   PendingTitle := title
+   AppLog("Rename while recording: " title)
+   return
+  }
+  RenameWhat := Latest   ; it was saved while the Rename window was open
+ }
+ old := RenameWhat
+ new := RenameRecording(old, title, AppDir "\meetings.ini")
+ if new = "" {
+  AppLog("Could not rename " old " to '" title "'")
+  MsgBox("Could not rename it. Another recording may have that name, or the file is open in another app.", "Rename recording", "Icon! 0x40000")
+  return
+ }
+ if new == old
+  return
+ AppLog("Renamed " old " to " new)
+ if Latest = old {
+  Latest := new
+  IniWrite(Latest,Config,"Settings","Latest")
+ }
+ if IsObject(Completion) && CompletionWav = old {
+  CompletionWav := new
+  Completion["FileName"].Text := NoticeName(RecordingTitle(new).name, true)
+ }
 }
 Repair(*) {
  global State, Child, StatusPath
@@ -153,7 +255,7 @@ Repair(*) {
  Run(PSCommand("Setup") " -Status " Q(StatusPath),, "Hide", &Child)
 }
 Toggle(*) {
- global State, Child, Folder, StatusPath, StopPath, StartTick, Action, InCall, MeetingTitle, MeetingPeople
+ global State, Child, Folder, StatusPath, StopPath, StartTick, Action, InCall, MeetingTitle, MeetingPeople, RecPath, PendingTitle
  if State = "Recording" || State = "Starting" {
   StopRecording()
   return
@@ -173,8 +275,10 @@ Toggle(*) {
   FileAppend("test",probe), FileDelete(probe)
   try FileDelete(StopPath)
   try FileDelete(StatusPath)
-  id := SubStr(CreateGuid(),1,8), title := InCall ? MeetingTitle : ""
+  ; A name given with Rename carries over to a recording started again in the same call (#22, #25).
+  id := SubStr(CreateGuid(),1,8), title := PendingTitle != "" ? PendingTitle : InCall ? MeetingTitle : ""
   name := RecordingName(Folder, title, FormatTime(,"yyyy-MM-dd HHmmss"), id)
+  RecPath := name, PendingTitle := ""
   if title != ""
    try SaveMeetingHint(AppDir "\meetings.ini", id, title, MeetingPeople)   ; never blocks a recording
   AppLog("Start recording" (InCall ? " for a Teams call" : "") ": " name (Microphone = "" ? "" : ", microphone " MicrophoneName))
@@ -208,7 +312,7 @@ StopRecording(*) {
  ShowState()
 }
 Poll() {
- global State, Child, StatusPath, StartTick, Action, Latest, Config, Closing, CallPhase, MeetingTitle, Discarding, PanelWasVisible, Panel, TxState, TxPercent, TxStep, TxDetail, InCall
+ global State, Child, StatusPath, StartTick, Action, Latest, Config, Closing, CallPhase, MeetingTitle, Discarding, PanelWasVisible, Panel, TxState, TxPercent, TxStep, TxDetail, InCall, PendingTitle, RecPath, AppDir
  if FileExist(StatusPath) {
   s := IniRead(StatusPath,"Capture","State","")
   detail := IniRead(StatusPath,"Capture","Detail","")
@@ -229,6 +333,7 @@ Poll() {
     AppLog("Discard: " wav)
    if discard && DiscardRecording(wav) {
     AppLog("Discarded: moved to the Recycle Bin")
+    PendingTitle := ""
     State := "Manual only"
     ShowState()
     Action.Text := "Start"
@@ -236,13 +341,24 @@ Poll() {
      Panel.Hide()
     return
    }
+   again := s = "Incomplete" && StartAgain(prior, InCall, false)
+   ; Renamed while recording (#25): the name is given now that the file is done. A part started
+   ; again in the same call gets the same name.
+   if PendingTitle != "" {
+    renamed := RenameRecording(wav, PendingTitle, AppDir "\meetings.ini")
+    AppLog(renamed != "" ? "Renamed to " renamed : "Could not rename to '" PendingTitle "': a file with that name is there, or the file is in use")
+    if renamed != ""
+     wav := renamed
+    if !again
+     PendingTitle := ""
+   }
    Latest := wav
    IniWrite(Latest,Config,"Settings","Latest")
    State := "Manual only"
    SetStatus(s = "Saved" ? "Recording saved" : "Recording incomplete", "Start or stop: " ShortcutText())
    Action.Text := "Start"
    OpenNotice(Latest, s, separator ? SubStr(detail,separator+3) : "")
-   if s = "Incomplete" && StartAgain(prior, InCall, false) {
+   if again {
     AppLog("The recording stopped early during a Teams call: start again")
     if Child
      ProcessWaitClose(Child, 5)
@@ -252,7 +368,7 @@ Poll() {
     else AppLog("Could not start again while " State)
    }
   } else if s = "Error" && State != "Attention required" {
-   SetCallPhase(""), Discarding := false
+   SetCallPhase(""), Discarding := false, PendingTitle := ""
    State := "Attention required"
    SetStatus("Recording failed", "Look in the recording folder for rescued audio.")
    Action.Text := "Start"
@@ -275,13 +391,14 @@ Poll() {
   Child := 0
   if State = "Recording" || State = "Starting" || State = "Saving" || State = "Installing" {
    AppLog("The audio helper closed while " State ", without saying why")
-   SetCallPhase(""), Discarding := false
+   SetCallPhase(""), Discarding := false, PendingTitle := ""
    State := "Attention required"
    SetStatus("Recording stopped", "Look in the recording folder for rescued audio.")
    Action.Text := "Start"
    ShowPanel()
   }
  }
+ SetPanelName(Panel, State = "Recording" || State = "Starting", PendingTitle != "" ? PendingTitle : RecordingTitle(StrReplace(RecPath,".partial.wav",".wav")).name)
  static logged := ""
  if State != logged
   AppLog("State: " (logged := State))
@@ -301,6 +418,7 @@ OpenNotice(wav,kind,note:="") {
  Completion["ShowFile"].OnEvent("Click",(*) => ShowInExplorer(CompletionWav))
  Completion["Again"].OnEvent("Click",TranscribeAgain)
  Completion["Hide"].OnEvent("Click",HideNotice)
+ Completion["FileName"].OnEvent("Click",(*) => OpenRename(CompletionWav))
  Completion.OnEvent("Close",HideNotice)
  Completion.OnEvent("Escape",HideNotice)
  ShowTranscribeState()
@@ -327,7 +445,7 @@ MakeNotice(wav,kind,note) {
  g.SetFont("s12 w600","Segoe UI")
  g.AddText("vHeading w480",NoticeView(kind,"").heading)
  g.SetFont("s10 w400")
- g.AddText("vFileName w480",t.name)
+ g.AddLink("vFileName w480",NoticeName(t.name,true))
  g.SetFont("s9 c595959")
  g.AddText("vWhen w480" (when = "" ? " Hidden" : ""),when)
  g.SetFont("s10 cDefault")
@@ -1153,7 +1271,7 @@ StopTranscriber() {
 ; Shows the transcription state in the tray menu, and in the Recording saved window for the
 ; recording it is about.
 ShowTranscribeState() {
- global Completion, CompletionKind, TxState, TxStart, TxPercent, TxDetail, TxStep, TxResumed, TxDownload
+ global Completion, CompletionKind, CompletionWav, TxState, TxStart, TxPercent, TxDetail, TxStep, TxResumed, TxDownload
  percent := Round(IsNumber(TxPercent) ? TxPercent : 0)
  SetTrayStatus(A_TrayMenu, TrayStatusText(TxState, percent, TxStep))
  UpdateTrayIcon()
@@ -1166,6 +1284,10 @@ ShowTranscribeState() {
  Completion["Again"].Visible := v.again
  status := Completion["TranscribeStatus"], bar := Completion["TranscribeProgress"]
  busy := tx = "busy"
+ ; The transcriber has the file open: offer Rename again when it is done (#25).
+ name := NoticeName(RecordingTitle(CompletionWav).name, !busy)
+ if Completion["FileName"].Text != name
+  Completion["FileName"].Text := name
  if busy && TxState = "Working"
   ShowSteps(Completion, TxStep, TxResumed, percent, InStr(TxDetail, "Downloading the speech model") = 1)
  else {
@@ -1298,7 +1420,7 @@ StartAgain(state, inCall, discard) {
 RecordingLines(elapsed, shortcut, phase, title) {
  status := "Recording  " elapsed
  if phase = "Started"
-  return {status: status, hint: "Started for the Teams call" (title = "" ? "" : " · " title), action: "Keep recording", other: "Discard"}
+  return {status: status, hint: "Started for the Teams call", action: "Keep recording", other: "Discard"}
  if phase = "Ended"
   return {status: status, hint: "The Teams call ended. Stop to save.", action: "Stop", other: "Keep recording"}
  if phase = "Again"
@@ -1450,9 +1572,61 @@ ComDateToStamp(text) {
 ; <folder>\<stamp> - <meeting or Recording> - <id>.partial.wav. Characters Windows does not
 ; allow in file names become spaces; the title is kept to 60 characters.
 RecordingName(folder, title, stamp, id) {
+ return folder "\" stamp " - " CleanTitle(title) " - " id ".partial.wav"
+}
+CleanTitle(title) {
  title := RegExReplace(title,'[\\/:*?"<>|\x00-\x1F]'," ")
  title := Trim(SubStr(Trim(RegExReplace(title,"\s+"," ")," ."),1,60)," .")
- return folder "\" stamp " - " (title = "" ? "Recording" : title) " - " id ".partial.wav"
+ return title = "" ? "Recording" : title
+}
+; #25: gives a saved recording a new name. The time, the id and " - Incomplete" stay; the .txt
+; and .srt transcripts follow it, and the transcript hint gets the new title. Never overwrites a
+; file. Returns the new path, the same path when the name did not change, or "" when it failed.
+RenameRecording(wav, title, ini) {
+ SplitPath(wav,,&dir,,&base)
+ if !RegExMatch(base,"i)^(\d{4}-\d\d-\d\d \d{6}) - .+ - ([0-9A-F]{8})((?: - (?:Recovered incomplete|Incomplete))?)$",&m)
+  return ""
+ new := dir "\" m[1] " - " CleanTitle(title) " - " m[2] m[3] ".wav"
+ if new == wav
+  return wav
+ if new != wav && FileExist(new)
+  return ""
+ for ext in ["txt","srt"]
+  if new != wav && FileExist(TranscriptPath(new,ext))
+   return ""
+ try FileMove(wav,new)
+ catch
+  return ""
+ for ext in ["txt","srt"]
+  if FileExist(TranscriptPath(wav,ext))
+   try FileMove(TranscriptPath(wav,ext),TranscriptPath(new,ext))
+ if !FileExist(ini)
+  FileAppend("", ini, "UTF-16")
+ IniWrite(Trim(title), ini, m[2], "Title")
+ return new
+}
+; The Rename window: type a name, or pick one of today's meetings (not all-day ones).
+MakeRename(current, meetings) {
+ g := Gui("+AlwaysOnTop +ToolWindow","Rename recording")
+ g.MarginX := 16, g.MarginY := 14
+ g.SetFont("s10","Segoe UI")
+ g.AddText("vLabel w320","Name")
+ choices := []
+ for m in meetings {
+  subject := Trim(m.subject)
+  if m.allDay || subject = ""
+   continue
+  seen := false
+  for c in choices
+   seen := seen || c = subject
+  if !seen
+   choices.Push(subject)
+ }
+ g.AddComboBox("vNewName y+4 w320",choices)
+ g["NewName"].Text := current
+ g.AddButton("vSave x148 y+16 w90 Default","Save")
+ g.AddButton("vCancel x+8 w90","Cancel")
+ return g
 }
 
 ; ---------------------------------------------------------------- help topics
@@ -1471,21 +1645,22 @@ HelpTopics() {
             id: "record",
             title: "Record a meeting",
             words: "start stop record call meeting audio shortcut panel timer microphone speaker headset sound others silent",
-            what: "Records your call to a WAV file. The left channel is what you hear, from every speaker and headset that is on. The right channel is your microphone.",
+            what: "Records your call to a WAV file. The left channel is what you hear on every speaker and headset. The right channel is your microphone.",
             steps: [
                 "Press Ctrl + Alt + R, or click Start.",
-                "Wait until the timer runs. Then the recording has begun.",
+                "When the timer runs, the recording has begun.",
                 "Press the shortcut again, or click Stop, to save.",
             ],
             keys: [["Ctrl + Alt + R", "Start or stop. You can change it in Settings."]],
             legend: [
                 ["Panel.Status", "Status and recording time"],
                 ["Panel.Hint", "The shortcut, or what to do next"],
+                ["?Panel.Name", "The name. Click Rename to change it"],
                 ["Panel.Action", "Start or stop recording"],
                 ["Panel.Settings", "Open settings"],
             ],
             view: "Panel",
-            more: "Muting yourself in the call may not mute this recording. Other people are not told that you record. Follow the recording rules where you work. A recording stops by itself after five hours.",
+            more: "Rename lets you type a name, or pick one of today's meetings from Outlook. The file gets the name when it is saved. Muting yourself in the call may not mute this recording. Other people are not told that you record. Follow the recording rules where you work. A recording stops by itself after five hours.",
         },
         {
             id: "teams",
@@ -1501,7 +1676,8 @@ HelpTopics() {
             keys: [],
             legend: [
                 ["Panel.Status", "Recording and how long"],
-                ["Panel.Hint", "The meeting name"],
+                ["Panel.Hint", "What to do next"],
+                ["?Panel.Name", "Meeting name, with Rename"],
                 ["Panel.Action", "Keep the recording, or Stop to save it"],
                 ["?Panel.NotNow", "Discard the recording, or keep recording after the call ends"],
             ],
@@ -1551,7 +1727,7 @@ HelpTopics() {
             keys: [],
             legend: [
                 ["Saved.Heading", "What is new"],
-                ["Saved.FileName", "The recording"],
+                ["Saved.FileName", "The recording, with Rename"],
                 ["?Saved.Step1", "The steps"],
                 ["?Saved.TranscribeProgress", "Progress"],
                 ["?Saved.TranscribeStatus", "Time so far, or the error"],
@@ -1561,7 +1737,7 @@ HelpTopics() {
                 ["Saved.Hide", "Hide. Transcribing goes on."],
             ],
             view: "Saved",
-            more: "Others is what you heard. Me is your microphone. If your microphone also heard others from your speakers, that echo is left out of Me. Getting ready takes a few minutes, so the bar moves by itself until there is a percent. If transcribing stops, Try again picks up where it stopped: a finished part is kept. Transcribe again replaces the transcript you have. To get this window back, choose the recording under Recordings in the tray menu. The transcript is saved next to the recording, as a .txt file and as an .srt subtitle file for a media player. A pause of 2 seconds starts a new paragraph with its own time. If the recording is named after an Outlook meeting, its title and the names of the people invited help spell names right. They are kept in %LOCALAPPDATA%\MeetingRecorder\meetings.ini. The first time, the app downloads the transcriber, about 5 GB. If PodcastClipper's WhisperX is on this PC, that one is used. Each speech model is downloaded the first time it is used; the window shows how much is done and the time left. A meeting in a new language also needs a word-timing model. It downloads in the background while the transcript is made, so until it is there, the times are less exact. Each try is written down in %LOCALAPPDATA%\MeetingRecorder\transcribe.ini.log. Fast suits English and takes about as long as the meeting lasted. For a meeting in another language, pick Accurate under Transcribe with in Settings; it takes about twice as long and needs more memory. With speakers instead of a headset, your microphone also hears the others, so some of their words can show up as Me.",
+            more: "Rename also renames the transcript. It is not there while the recording is being transcribed. Others is what you heard. Me is your microphone. If your microphone also heard others from your speakers, that echo is left out of Me. Getting ready takes a few minutes, so the bar moves by itself until there is a percent. If transcribing stops, Try again picks up where it stopped: a finished part is kept. Transcribe again replaces the transcript you have. To get this window back, choose the recording under Recordings in the tray menu. The transcript is saved next to the recording, as a .txt file and as an .srt subtitle file for a media player. A pause of 2 seconds starts a new paragraph with its own time. If the recording is named after an Outlook meeting, its title and the names of the people invited help spell names right. They are kept in %LOCALAPPDATA%\MeetingRecorder\meetings.ini. The first time, the app downloads the transcriber, about 5 GB. If PodcastClipper's WhisperX is on this PC, that one is used. Each speech model is downloaded the first time it is used; the window shows how much is done and the time left. A meeting in a new language also needs a word-timing model. It downloads in the background while the transcript is made, so until it is there, the times are less exact. Each try is written down in %LOCALAPPDATA%\MeetingRecorder\transcribe.ini.log. Fast suits English and takes about as long as the meeting lasted. For a meeting in another language, pick Accurate under Transcribe with in Settings; it takes about twice as long and needs more memory. With speakers instead of a headset, your microphone also hears the others, so some of their words can show up as Me.",
         },
         {
             id: "tray",

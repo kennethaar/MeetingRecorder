@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0 - 2026-11-30
+
+- Record a meeting: Rename gives a recording the right name, while you record
+  or after it is saved. Type a name, or pick one of today's meetings from
+  Outlook; the transcript follows the new name (#25).
+
 ## 0.13.2 - 2026-11-30
 
 - Transcribe a recording: Me no longer repeats what others said when the call

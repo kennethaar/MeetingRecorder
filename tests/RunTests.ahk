@@ -30,6 +30,7 @@ Tests := [
     ["Teams call is found from microphone use (#5)", TestTeamsDetection],
     ["A Teams call is recorded at once: Keep or Discard, and kept if you never answer (#17)", TestCallRecordsAtOnce],
     ["A recording that stops early during a Teams call starts again at once (#22)", TestCallRestartsAfterEarlyStop],
+    ["Rename a recording while recording or after, by typing or picking a meeting (#25)", TestRename],
     ["Recording is named after the meeting running now (#5)", TestMeetingName],
     ["Outlook dates are read in any locale (#5)", TestComDate],
     ["Questions from the Recording saved window show on top of it (#6)", TestNoticeBoxOnTop],
@@ -487,10 +488,9 @@ TestCallRecordsAtOnce() {
     Check(CallAction(false, "Manual only") = "", "The call ended while ready, but the app acted on it")
 
     S(v) => v.status " / " v.hint " / [" v.action "] [" v.other "]"
+    ; #25: the meeting name moved to its own line with Rename, so the hint no longer repeats it.
     v := RecordingLines("00:00:12", "Ctrl + Alt + R", "Started", "Weekly sync")
-    Check(S(v) = "Recording  00:00:12 / Started for the Teams call " Chr(0xB7) " Weekly sync / [Keep recording] [Discard]", "Started for a call: " S(v))
-    v := RecordingLines("00:00:12", "Ctrl + Alt + R", "Started", "")
-    Check(v.hint = "Started for the Teams call", "Started for a call without a meeting: " S(v))
+    Check(S(v) = "Recording  00:00:12 / Started for the Teams call / [Keep recording] [Discard]", "Started for a call: " S(v))
     v := RecordingLines("00:05:00", "Ctrl + Alt + R", "", "Weekly sync")
     Check(S(v) = "Recording  00:05:00 / Stop: Ctrl + Alt + R / [Stop] [Settings]", "Kept or manual: " S(v))
     ; The call ended without an answer: kept, and Discard is gone.
@@ -523,6 +523,52 @@ TestCallRestartsAfterEarlyStop() {
     v := RecordingLines("00:00:04", "Ctrl + Alt + R", "Again", "Weekly sync")
     Check(v.status " / " v.hint " / [" v.action "] [" v.other "]" = "Recording  00:00:04 / Started again: the last part stopped early / [Stop] [Settings]"
         , "Started again: " v.status " / " v.hint " / [" v.action "] [" v.other "]")
+}
+
+; #25: recordings are often ad hoc, or start before Outlook knows the meeting, so they were named
+; "Recording", and the only fix was to stop and start again. Rename shows on the panel while
+; recording and on the Recording saved window; a small window lets you type a name or pick one of
+; today's meetings. The recording keeps its time and id, and its transcript and hint follow it.
+TestRename() {
+    dot := "  " Chr(0xB7) "  "
+    Check(NameLine("Weekly review") = "Weekly review" dot "<a>Rename</a>", "Name line: " NameLine("Weekly review"))
+    Check(NameLine("") = "Recording" dot "<a>Rename</a>", "Without a name the line must say Recording: " NameLine(""))
+    long := NameLine("Weekly planning with the product team and the design group and more")
+    Check(InStr(long, Chr(0x2026) dot "<a>Rename</a>") && StrLen(long) < 60, "A long name must be cut short with ...: " long)
+    Check(NameLine("A <b> & C") = "A b C" dot "<a>Rename</a>", "Marks the link would show must go: " NameLine("A <b> & C"))
+    Check(NoticeName("Weekly review", true) = "Weekly review" dot "<a>Rename</a>", "Recording saved window must offer Rename")
+    Check(NoticeName("Weekly review", false) = "Weekly review", "While transcribing that recording, Rename must not show")
+
+    meetings := [{subject: "Weekly review", allDay: false}, {subject: "Holiday", allDay: true}, {subject: "Weekly review", allDay: false}, {subject: "Budget", allDay: false}]
+    g := MakeRename("Recording", meetings)
+    try {
+        items := ControlGetItems(g["NewName"])
+        Check(g["NewName"].Type = "ComboBox" && items.Length = 2 && items[1] = "Weekly review" && items[2] = "Budget", "Rename must offer today's meetings once each, not all-day ones")
+        Check(g["NewName"].Text = "Recording" && g["Save"].Text = "Save" && g["Cancel"].Text = "Cancel", "Rename window: '" g["NewName"].Text "' [" g["Save"].Text "] [" g["Cancel"].Text "]")
+    } finally g.Destroy()
+
+    dir := A_Temp "\MeetingRecorder-rename-" A_TickCount
+    DirCreate(dir)
+    try {
+        ini := dir "\meetings.ini"
+        wav := dir "\2026-11-30 092803 - Recording - D971ACB1.wav"
+        for ext in ["wav", "txt", "srt"]
+            FileAppend(ext, SubStr(wav, 1, -3) ext)
+        new := RenameRecording(wav, "Q4: budget/plan", ini)
+        Check(new = dir "\2026-11-30 092803 - Q4 budget plan - D971ACB1.wav", "Renamed to " new)
+        Check(FileExist(new) && !FileExist(wav), "The recording was not moved to its new name")
+        for ext in ["txt", "srt"]
+            Check(FileRead(TranscriptPath(new, ext)) = ext && !FileExist(TranscriptPath(wav, ext)), "The ." ext " transcript did not follow the recording")
+        Check(MeetingHint(ini, new) = "Q4: budget/plan.", "The transcript hint must use the new name, got '" MeetingHint(ini, new) "'")
+        Check(RenameRecording(new, "Q4: budget/plan", ini) = new, "Renaming to the same name must change nothing")
+        part := dir "\2026-11-30 104354 - Recording - 599AF129 - Incomplete.wav"
+        FileAppend("x", part)
+        Check(RenameRecording(part, "Sales", ini) = dir "\2026-11-30 104354 - Sales - 599AF129 - Incomplete.wav", "Incomplete must stay in the name")
+        ; Never overwrite a recording.
+        a := dir "\2026-11-30 110005 - A - B0456C31.wav", b := dir "\2026-11-30 110005 - B - B0456C31.wav"
+        FileAppend("a", a), FileAppend("b", b)
+        Check(RenameRecording(a, "B", ini) = "" && FileRead(a) = "a" && FileRead(b) = "b", "Renaming onto another recording must fail and keep both")
+    } finally DirDelete(dir, true)
 }
 
 SetMic(key, start, stop) {
@@ -1119,8 +1165,13 @@ TestWindowLayout() {
         p := MakePanel()
         p["Status"].Text := v.status, p["Hint"].Text := v.hint, p["Action"].Text := v.action
         p["Settings"].Visible := false, p["NotNow"].Visible := true, p["NotNow"].Text := v.other
+        SetPanelName(p, true, "Weekly planning with the product team and the design group")
         windows.Push(["Panel, call " phase, p])
     }
+    p := MakePanel()
+    SetPanelName(p, true, "")
+    windows.Push(["Panel, recording", p])
+    windows.Push(["Rename", MakeRename("Weekly planning with the product team and the design group", [{subject: "Budget", allDay: false}])])
     windows.Push(["Recording saved", MakeNotice(wav, "Saved", "")])
     n := MakeNotice(wav, "Incomplete", "The microphone stopped working.")
     ShowSteps(n, 4, true, 72)
@@ -1141,7 +1192,10 @@ TestWindowLayout() {
             catch as e
                 problems .= "`n      " e.Message
         }
-        if DllCall("GetWindowLong", "Ptr", windows[6][2]["Folder"].Hwnd, "Int", -16, "Int") & 0x4
+        for w in windows
+            if w[1] = "Settings"
+                settings := w[2]
+        if DllCall("GetWindowLong", "Ptr", settings["Folder"].Hwnd, "Int", -16, "Int") & 0x4
             problems .= "`n      Settings: the folder box must be one line"
         Check(problems = "", SubStr(problems, 8))
     } finally {
