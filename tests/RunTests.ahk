@@ -28,6 +28,7 @@ Tests := [
     ["Clock drift or a busy PC never ends a recording (#22)", TestDriftKeepsRecording],
     ["Settings lets you pick the speech model, Fast by default, and Transcribe uses it (#15)", TestModelSettings],
     ["Start with Windows is on by default and keeps a shortcut in the Startup folder (#20)", TestStartWithWindows],
+    ["Settings has Open log file and Repair audio backend; Repair is greyed out while recording (#30)", TestSettingsTroubleshooting],
     ["Teams call is found from microphone use (#5)", TestTeamsDetection],
     ["A Teams call is recorded at once: Keep or Discard, and kept if you never answer (#17)", TestCallRecordsAtOnce],
     ["A recording that stops early during a Teams call starts again at once (#22)", TestCallRestartsAfterEarlyStop],
@@ -388,6 +389,22 @@ TestModelSettings() {
     Check(SubStr(cmd, -11) = ' "large-v3"', "The model must be the last argument: " cmd)
     cmd := TranscribeCommand("py.exe", "C:\App", "C:\Rec\a.wav", "s.ini", "t.tsv")
     Check(SubStr(cmd, -17) = ' "large-v3-turbo"', "Without a choice, Transcribe must use turbo: " cmd)
+}
+
+; #30: Open log file and Repair audio backend crowded the tray menu. They are in Settings, under
+; "If something goes wrong", above Save. Repair cannot run while recording, so it is greyed out then.
+TestSettingsTroubleshooting() {
+    for busy in [false, true] {
+        g := MakeSettings("C:\Rec", "^!r", true, true, false, "", "", "", "", true, busy)
+        try {
+            Check(g["Trouble"].Text = "If something goes wrong", "The heading was '" g["Trouble"].Text "'")
+            Check(g["Log"].Type = "Button" && g["Log"].Text = "Open log file" && g["Log"].Enabled, "Open log file must be a button that works")
+            Check(g["Repair"].Type = "Button" && g["Repair"].Text = "Repair audio backend", "Repair audio backend must be a button")
+            Check(g["Repair"].Enabled = !busy, "Repair must be " (busy ? "greyed out while recording" : "available when not recording"))
+            g["Log"].GetPos(, &logY), g["Save"].GetPos(, &saveY), g["Model"].GetPos(, &modelY)
+            Check(modelY < logY && logY < saveY, "The two buttons must be at the bottom, above Save")
+        } finally g.Destroy()
+    }
 }
 
 ; #20: the app did not start with Windows: it had no such choice and nothing started it.
@@ -1017,7 +1034,7 @@ TestTrayMenu() {
     m := Menu()
     BuildTrayMenu(m)
     items := ["Open Meeting Recorder", "", "Start / stop recording", "Recordings", "Open recordings folder", ""
-        , "Settings", "Help", "About Meeting Recorder", "", "Repair audio backend", "Open log file", "Restart", "Exit"]
+        , "Settings", "Help", "About Meeting Recorder", "", "Restart", "Exit"]
     Check(Join(MenuLabels(m.Handle)) = Join(items), "Tray menu was: " Join(MenuLabels(m.Handle)))
     Check(DllCall("GetMenuDefaultItem", "Ptr", m.Handle, "UInt", 1, "UInt", 0, "Int") = 0, "Open Meeting Recorder is not the default (click) item")
     Check(RegExMatch(FileRead(Root "\MeetingRecorder.ahk", "UTF-8"), "m)^A_TrayMenu\.ClickCount := 1\s*$"), "A single click on the tray icon must open the panel")

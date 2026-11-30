@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.2 - 2026-11-30
+
+- Settings: Open log file and Repair audio backend are now in Settings, under
+  If something goes wrong, so the tray menu is shorter. Repair is greyed out
+  while you record (#30).
+
 ## 0.15.1 - 2026-11-30
 
 - Transcribe a recording: Accurate no longer stops when the PC runs low on

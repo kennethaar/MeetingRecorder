@@ -3,7 +3,7 @@
 Persistent
 ; Set before the first window: windows, message boxes and toasts use the tray icon (#8).
 TraySetIcon(A_ScriptDir "\MeetingRecorder.ico")
-AppVersion := "0.15.1"
+AppVersion := "0.15.2"
 AppDir := EnvGet("LOCALAPPDATA") "\MeetingRecorder"
 DirCreate(AppDir)
 ; What the app, Backend.ps1 and the capture engine did, to find out what went wrong (#21).
@@ -415,7 +415,7 @@ Poll() {
    SetStatus("Recording failed", "Look in the recording folder for rescued audio.")
    Action.Text := "Start"
    ShowPanel()
-   MsgBox(detail "`n`nCheck the recording folder for recovery audio. Use Repair audio backend if setup failed.","Recording needs attention")
+   MsgBox(detail "`n`nCheck the recording folder for recovery audio. If setup failed, use Repair audio backend in Settings.","Recording needs attention")
   } else if s = "Ready" && State = "Installing" {
    State := "Manual only"
    ShowState()
@@ -676,8 +676,6 @@ BuildTrayMenu(m) {
  m.Add("Help",help)
  m.Add("About Meeting Recorder",ShowAbout)
  m.Add()
- m.Add("Repair audio backend",Repair)
- m.Add("Open log file",OpenLog)
  m.Add("Restart",Restart)
  m.Add("Exit",Quit)
 }
@@ -916,14 +914,14 @@ WriteLog(path, text, maxBytes := 1048576, keep := 3, source := "app") {
  }
 }
 Settings(*) {
- global Folder, Config, Shortcut, DetectOn, CalendarOn
+ global Folder, Config, Shortcut, DetectOn, CalendarOn, Child
  static open := 0
  if open && WinExist(open) {   ; one Settings window at a time
   WinActivate(open)
   return
  }
  ; Only offered when classic Outlook is installed; new Outlook has no local calendar access.
- g := MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn)
+ g := MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child))
  open := g.Hwnd
  f := g["Folder"], h := g["Shortcut"], d := g["Detect"], st := g["Startup"]
  c := 0
@@ -933,6 +931,8 @@ Settings(*) {
  g["Microphone"].OnEvent("Change",(*) => (MicMeterClose(meter), meter := MicMeterOpen(MicChoice(g).id)))
  SetTimer(LevelTick,50)
  g["Browse"].OnEvent("Click",(*) => BrowseFolder(f))
+ g["Log"].OnEvent("Click",OpenLog)
+ g["Repair"].OnEvent("Click",(*) => (g["Repair"].Enabled := false, Repair()))
  g["Save"].OnEvent("Click",SaveSettings)
  g["Cancel"].OnEvent("Click",CloseSettings)
  g.OnEvent("Escape",CloseSettings)
@@ -985,7 +985,7 @@ Settings(*) {
  }
 }
 ; Folder with Browse beside it, the shortcut, the Teams choices, then Save and Cancel.
-MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micName := "",model := "",startup := true) {
+MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micName := "",model := "",startup := true,busy := false) {
  ; Microphones (#14): a stored one that is not connected now stays listed, so Save keeps it.
  list := IsObject(mics) ? mics.Clone() : [{id: "", name: "Windows default"}]
  pick := 1
@@ -1020,6 +1020,10 @@ MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micNam
  g.AddCheckbox("vDetect y+8 Checked" detect,"Record when a Teams call starts")
  if outlook
   g.AddCheckbox("vCalendar y+8 Checked" calendar,"Name recordings after the meeting in classic Outlook")
+ ; Troubleshooting (#30). Repair cannot run while recording or while it already runs (busy).
+ g.AddText("vTrouble xm y+18 w440","If something goes wrong")
+ g.AddButton("vLog y+4","Open log file")
+ g.AddButton("vRepair x+8 yp" (busy ? " Disabled" : ""),"Repair audio backend")
  g.AddButton("vSave x264 y+18 w92 Default","Save")
  g.AddButton("vCancel x+8 w92","Cancel")
  return g
@@ -1731,31 +1735,33 @@ HelpTopics() {
         {
             id: "settings",
             title: "Settings",
-            words: "settings folder shortcut hotkey save location options teams outlook calendar microphone mic headset level start startup windows sign in boot automatic",
+            words: "settings folder shortcut hotkey save location options teams outlook calendar microphone mic headset level start startup windows sign in boot automatic log file repair backend error problem wrong troubleshoot",
             what: "Choose how the app records and transcribes, and whether it starts with Windows.",
             steps: [
                 "Open Settings from the panel or tray menu.",
                 "Type a folder, or click Browse.",
                 "Click the shortcut box and press the new keys.",
-                "Pick your microphone. The bar moves when it hears you.",
+                "Pick your microphone and talk to test it.",
                 "Click Save.",
             ],
             keys: [],
             legend: [
-                ["Settings.Folder", "Where recordings are saved"],
+                ["Settings.Folder", "Recordings folder"],
                 ["Settings.Browse", "Pick a folder"],
-                ["Settings.Shortcut", "Keys that start and stop"],
+                ["Settings.Shortcut", "Start and stop keys"],
                 ["Settings.Microphone", "Your microphone"],
-                ["Settings.Level", "Moves when it hears you"],
+                ["Settings.Level", "Microphone level"],
                 ["Settings.Model", "Fast or accurate"],
                 ["Settings.Startup", "Start with Windows"],
-                ["Settings.Detect", "Record Teams calls when they start"],
+                ["Settings.Detect", "Record Teams calls"],
                 ["?Settings.Calendar", "Name files after Outlook meetings"],
+                ["Settings.Log", "What the app did"],
+                ["Settings.Repair", "When recording will not start"],
                 ["Settings.Save", "Save changes"],
                 ["Settings.Cancel", "Close without saving"],
             ],
             view: "Settings",
-            more: "Changes apply to the next recording. Start with Windows is on unless you turn it off. It puts a Meeting Recorder shortcut in your Startup folder. If your microphone is not connected when you record, or stops during a call, the Windows default records you instead. The Outlook choice is shown only when classic Outlook is installed. Settings are kept in %LOCALAPPDATA%\MeetingRecorder\settings.ini.",
+            more: "Changes apply to the next recording. Open log file shows what the app did and when, to find out what went wrong. Older lines move to MeetingRecorder.1.log, .2 and .3 next to it. Repair audio backend is greyed out while you record. Start with Windows is on unless you turn it off. It puts a Meeting Recorder shortcut in your Startup folder. If your microphone is not connected when you record, or stops during a call, the Windows default records you instead. The Outlook choice is shown only when classic Outlook is installed. Settings are kept in %LOCALAPPDATA%\MeetingRecorder\settings.ini.",
         },
         {
             id: "transcribe",
@@ -1795,7 +1801,7 @@ HelpTopics() {
             ],
             keys: [],
             legend: [],
-            more: "Recordings lists the 8 newest recordings, newest first. Transcript at the right means it has one. For an older one, choose Other recording. While a recording is transcribed, the top line of the menu shows how far it has come. Click it to see the transcript window. Restart closes the app and starts it again. A recording that is running is saved first. Open log file shows what the app did and when, to find out what went wrong. Older lines move to MeetingRecorder.1.log, .2 and .3 next to it. If the red dot is hidden, click the arrow by the clock.",
+            more: "Recordings lists the 8 newest recordings, newest first. Transcript at the right means it has one. For an older one, choose Other recording. While a recording is transcribed, the top line of the menu shows how far it has come. Click it to see the transcript window. Restart closes the app and starts it again. A recording that is running is saved first. If the red dot is hidden, click the arrow by the clock.",
         },
         {
             id: "recovery",
@@ -1817,8 +1823,8 @@ HelpTopics() {
             words: "repair backend download naudio install setup offline error",
             what: "The first time it starts, the app downloads a small audio library. After that it works offline.",
             steps: [
-                "If recording will not start, right-click the tray icon.",
-                "Choose Repair audio backend.",
+                "If recording will not start, open Settings.",
+                "Click Repair audio backend.",
                 "Wait until the panel says Ready to record.",
             ],
             keys: [],
