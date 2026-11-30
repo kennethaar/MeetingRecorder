@@ -253,7 +253,9 @@ TestOthersFromAnySpeaker() {
             Check(state = "Recording", s.name ": recording did not start: " state " " IniRead(status, "Capture", "Detail", ""))
             ; #24: while it records, the engine says how loud Others and Me are, for the panel's bars.
             Run(PowerShell() " -File " Q(Root "\tests\Play-Tone.ps1") " -Deps " Q(deps) " -Device " Q(s.id) " -Seconds 2 -Ended " Q(tmp "\ended" A_Index ".txt"), , "Hide", &tone)
-            ; The bar lagged behind the sound: it must fall back soon after the tone ends.
+            ; The bar lagged behind the sound: it must fall back soon after the tone ends. The engine's
+            ; worst case is about 150 ms (50 ms loopback chunks, levels written every 50 ms), and this
+            ; loop and A_TickCount add up to ~16 ms each, so 200 ms still catches a real lag.
             loudest := -1, levels := "", ended := 0, fell := 0, endedFile := tmp "\ended" A_Index ".txt"
             start := A_TickCount
             while !fell && A_TickCount - start < 15000 && (ProcessExist(tone) || !ended || A_TickCount - ended <= 2000) {
@@ -269,7 +271,7 @@ TestOthersFromAnySpeaker() {
             }
             Check(loudest >= 40, s.name ": the Others level was " loudest " while a tone played (last read '" levels "'), expected 40 or more of 100")
             Check(ended, s.name ": the tone did not say when it ended")
-            Check(fell && fell - ended <= 150, s.name ": the Others level took " (fell ? fell - ended " ms" : "over 2 s") " to fall after the tone ended, expected 150 ms or less")
+            Check(fell && fell - ended <= 200, s.name ": the Others level took " (fell ? fell - ended " ms" : "over 2 s") " to fall after the tone ended, expected 200 ms or less")
             ProcessWaitClose(tone, 5)
             FileAppend("", stop)
             state := WaitState(status, "Saved", 15000)
