@@ -379,6 +379,67 @@ def write_part(path, language, rows):
     os.replace(tmp, path)
 
 
+ECHO_WINDOW = 2.0   # seconds an echo line may start or end away from what others said
+
+
+def remove_echo(rows):
+    """Leaves out of Me the words that echo what Others said at the same moment (#27).
+
+    With the call on speakers, the microphone hears the other side too. Others is a clean copy of
+    what the PC played, so a run of three or more words in a Me line that matches an Others line
+    nearby in time is echo, and so is a whole short Others line ("Good."). Two words are not
+    enough: pairs like "it is" are too common. Up to three words
+    between two echo runs are echo heard a little wrong. Others is never changed; a Me line
+    with nothing left is left out. The recording itself is never changed.
+    """
+    import re
+    from difflib import SequenceMatcher
+
+    def parse(r):
+        start, end, speaker, text = r.split("\t", 3)
+        return float(start), float(end), speaker, text
+
+    def norm(word):
+        return re.sub(r"[\W_]+", "", word.lower())
+
+    others = []
+    for r in rows:
+        start, end, speaker, text = parse(r)
+        if speaker == "Others":
+            words = [w for w in (norm(t) for t in text.split()) if w]
+            if words:
+                others.append((start, end, words))
+    result = []
+    for r in rows:
+        start, end, speaker, text = parse(r)
+        if speaker != "Me":
+            result.append(r)
+            continue
+        tokens = text.split()
+        index = [i for i, t in enumerate(tokens) if norm(t)]   # tokens that are words
+        words = [norm(tokens[i]) for i in index]
+        echo = [False] * len(words)
+        for o_start, o_end, o_words in others:
+            if o_start > end + ECHO_WINDOW or o_end < start - ECHO_WINDOW:
+                continue
+            runs = [(a, b, size) for a, b, size in SequenceMatcher(None, words, o_words, autojunk=False).get_matching_blocks()
+                    if size >= 3 or (size and size == len(o_words))]
+            for a, _, size in runs:
+                echo[a:a + size] = [True] * size
+            # A few words heard wrong between two runs that echo the same line are echo too.
+            for (a1, b1, s1), (a2, b2, _) in zip(runs, runs[1:]):
+                if a2 - (a1 + s1) <= 3 and b2 - (b1 + s1) <= 3:
+                    echo[a1 + s1:a2] = [True] * (a2 - a1 - s1)
+        if not any(echo):
+            result.append(r)
+            continue
+        drop = {index[k] for k, e in enumerate(echo) if e}
+        kept = [t for i, t in enumerate(tokens) if i not in drop]
+        if any(norm(t) for t in kept):
+            result.append("%.3f\t%.3f\t%s\t%s" % (start, end, speaker, " ".join(kept)))
+    return result
+
+
 def main(wav, status, out, hint="", model_name="large-v3-turbo"):
     import time
     sys.stdout = sys.stderr = open_log(status + ".log")
@@ -479,6 +540,9 @@ def main(wav, status, out, hint="", model_name="large-v3-turbo"):
         write_part(parts[speaker], language, part)
         rows += part
 
+    cleaned = remove_echo(rows)
+    print("Echo of others left out of Me: %d lines changed or removed" % len(set(rows) - set(cleaned)))
+    rows = cleaned
     tmp = out + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(rows) + ("\n" if rows else ""))

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.13.2 - 2026-11-30
+
+- Transcribe a recording: Me no longer repeats what others said when the call
+  plays on speakers. Words your microphone heard from the speakers at the same
+  moment are left out of Me; the recording stays as it is. Transcribe an older
+  recording again to clean up its transcript (#27).
+
 ## 0.13.1 - 2026-11-30
 
 - Record a meeting: long recordings no longer stop with "Buffer full". The app

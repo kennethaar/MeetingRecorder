@@ -1,7 +1,8 @@
 # Writes a short meeting-like stereo WAV in the app's format (48 kHz, 16-bit, left = others,
 # right = me) from Windows' built-in voice. Others speak first, then me.
-# Usage: powershell -File tests\Make-SpeechWav.ps1 -Output <file.wav> -Others "<text>" -Me "<text>"
-param([Parameter(Mandatory)][string]$Output, [string]$Others, [string]$Me)
+# -Echo: the microphone also hears others from the speakers, quieter and a little later (#27).
+# Usage: powershell -File tests\Make-SpeechWav.ps1 -Output <file.wav> -Others "<text>" -Me "<text>" [-Echo]
+param([Parameter(Mandatory)][string]$Output, [string]$Others, [string]$Me, [switch]$Echo)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
 function Speak([string]$text) {
@@ -28,6 +29,16 @@ public static class StereoWav {
         }
         return pcm;
     }
+    // Adds left to the right channel at gain, delay samples later, as a microphone near speakers.
+    public static void AddEcho(byte[] pcm, int delay, double gain) {
+        int frames = pcm.Length / 4;
+        for (int i = frames - 1; i >= delay; i--) {
+            int l = (short)(pcm[(i - delay) * 4] | (pcm[(i - delay) * 4 + 1] << 8));
+            int r = (short)(pcm[i * 4 + 2] | (pcm[i * 4 + 3] << 8));
+            int v = System.Math.Max(-32768, System.Math.Min(32767, r + (int)(l * gain)));
+            pcm[i * 4 + 2] = (byte)v; pcm[i * 4 + 3] = (byte)(v >> 8);
+        }
+    }
 }
 '@
 $left = Speak $Others
@@ -37,6 +48,7 @@ $leftAt = [int]($rate * 0.5)
 $rightAt = $leftAt + $left.Length / 2 + [int]($rate * 0.8)
 $frames = $rightAt + $right.Length / 2 + [int]($rate * 0.5)
 $pcm = [StereoWav]::Mix($left, $leftAt, $right, $rightAt, $frames)
+if ($Echo) { [StereoWav]::AddEcho($pcm, [int]($rate * 0.06), 0.4) }
 $f = [IO.File]::Create($Output)
 try {
     $w = New-Object IO.BinaryWriter($f)

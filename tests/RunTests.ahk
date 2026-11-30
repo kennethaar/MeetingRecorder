@@ -38,6 +38,7 @@ Tests := [
     ["WhisperX is found in this app's or PodcastClipper's install (#7)", TestFindTranscriber],
     ["Transcribing goes on while the app reads its progress (#7)", TestStatusWhileRead],
     ["A recording is transcribed on this PC into Others and Me, and picks up where it stopped (#7, #12)", TestTranscribeSpeech],
+    ["Me leaves out the echo of what others said from the speakers (#27)", TestEchoLeftOut],
     ["Transcribing shows its steps, a moving bar while getting ready, and a ring on the tray icon (#12)", TestTranscribeProgress],
     ["A model download shows how much is done and the time left; the word-timing model downloads in the background (#16)", TestModelDownload],
     ["Recording saved window says what is new and offers to transcribe again (#8)", TestNoticeView],
@@ -726,6 +727,17 @@ TestStatusWhileRead() {
         try DirDelete(tmp, true)
     }
 }
+; #27: with the call on speakers, the Me lines repeated what others said, sometimes inside my own
+; sentence. Words in Me that match Others at the same moment are left out; Others stays as it is.
+TestEchoLeftOut() {
+    py := FindTranscriber(EnvGet("LOCALAPPDATA"))
+    if py = "" {
+        Out("      skipped: WhisperX is not installed on this PC")
+        return
+    }
+    out := RunOut(Q(py) " -I " Q(Root "\tests\EchoTest.py") " " Q(Root))
+    Check(Trim(out, " `r`n") = "done", Trim(out, " `r`n"))
+}
 TestTranscribeSpeech() {
     py := FindTranscriber(EnvGet("LOCALAPPDATA"))
     if py = "" {
@@ -738,7 +750,7 @@ TestTranscribeSpeech() {
     status := tmp "\transcribe.ini", segments := tmp "\transcribe.tsv"
     try {
         RunWait(PowerShell() " -File " Q(Root "\tests\Make-SpeechWav.ps1") " -Output " Q(wav)
-            . ' -Others "Good morning everyone. Shall we look at the budget with Kenneth Aar?" -Me "Yes. Let us begin with the numbers."', , "Hide")
+            . ' -Others "Good morning everyone. Shall we look at the budget with Kenneth Aar?" -Me "Yes. Let us begin with the numbers." -Echo', , "Hide")
         Check(FileExist(wav), "Test speech was not generated")
         ; #12: stopped while writing down what you said, a new try keeps what others said and picks
         ; up there. The steps are reported as they go, so the app can say what it is doing.
@@ -768,6 +780,8 @@ TestTranscribeSpeech() {
         WriteTranscript(wav, segments)
         text := FileRead(TranscriptPath(wav, "txt"), "UTF-8")
         Check(RegExMatch(text, "is)^\[00:00:0\d\] Others: [^\r\n]*budget.*\R\R\[00:00:\d\d\] Me: [^\r\n]*numbers"), "Transcript was:`n" text)
+        ; #27: the microphone also heard others from the speakers; that echo is not what I said.
+        Check(!RegExMatch(text, "im)Me: .*(morning|budget)"), "Me repeats what others said:`n" text)
         Check(InStr(text, "Kenneth Aar", true), "The name from the hint was not spelled right:`n" text)
         Check(InStr(FileRead(TranscriptPath(wav, "srt"), "UTF-8"), "Me: "), "Subtitles were not written")
         ; #10: half the logical cores is as fast as all but one, and leaves the PC free for the call.
