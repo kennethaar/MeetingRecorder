@@ -3,7 +3,7 @@
 Persistent
 ; Set before the first window: windows, message boxes and toasts use the tray icon (#8).
 TraySetIcon(A_ScriptDir "\MeetingRecorder.ico")
-AppVersion := "0.16.1"
+AppVersion := "0.17.0"
 AppDir := EnvGet("LOCALAPPDATA") "\MeetingRecorder"
 DirCreate(AppDir)
 ; What the app, Backend.ps1 and the capture engine did, to find out what went wrong (#21).
@@ -52,6 +52,7 @@ CompletionKind := ""   ; "Saved" or "Incomplete"
 TxState := "", TxWav := "", TxPid := 0, TxStart := 0, TxPercent := 0, TxDetail := ""
 TxStep := 0, TxResumed := false   ; step 1-4 and whether an earlier try's part was kept (#12)
 TxDownload := ""   ; a model download's progress, from the transcriber (#16)
+TxQueue := []      ; recordings waiting to be transcribed, oldest first; one runs at a time (#34)
 TxStatusPath := AppDir "\transcribe.ini"
 TxSegmentsPath := AppDir "\transcribe.tsv"
 TxSetupPath := AppDir "\transcriber-setup.ini"
@@ -90,6 +91,13 @@ Repair()
 SetTimer(Poll, 200)
 SetTimer(PollLevels, 50)
 SetTimer(DetectCall, 2000)
+; #28: go on with the transcriptions that were stopped or waiting when the app closed. Transcribe.py
+; keeps what an earlier try finished, so a stopped one goes on where it stopped.
+TxQueue := LoadQueue(AppDir "\queue.ini")
+if TxQueue.Length {
+ AppLog("Going on with " TxQueue.Length " recording(s) to transcribe")
+ SetTimer(TranscribeNext, -10000)
+}
 if !FileExist(Config) {
  MsgBox("Meeting Recorder records your calls on this PC. Start or stop with " ShortcutText() ".`n`nWhen a Teams call starts, it starts recording at once. Click Discard if you do not want it.`n`nMuting yourself in the call may not mute the recording. Others are not told that you record, so follow the rules where you work.", "Welcome to Meeting Recorder", "Iconi")
  Settings()
@@ -109,9 +117,10 @@ MakePanel() {
  g.AddText("vHint y+2 w280 +0x4000", "")
  g.AddLink("vName y+2 w280 Hidden", "")   ; while recording: the name and Rename (#25)
  ; While recording: how loud Others and Me are (#24). LayoutPanel places them.
- for row in ["Others","Me"] {
-  g.AddText("v" row "Label xm w44 Hidden", row)
-  g.AddProgress("v" row " x+6 w230 h10 Range0-101 Hidden", 0)
+ ; The labels say where each side comes from (#33).
+ for side in [["Others","your speakers"],["Me","your microphone"]] {
+  g.AddText("v" side[1] "Label xm w150 Hidden", side[1] " " Chr(0xB7) " " side[2])
+  g.AddProgress("v" side[1] " x+6 w124 h10 Range0-101 Hidden", 0)
  }
  g.SetFont("s10 cDefault")
  g.AddButton("vAction xm y+10 w136 Default", "Start")
@@ -400,7 +409,18 @@ Poll() {
    State := "Manual only"
    SetStatus(s = "Saved" ? "Recording saved" : "Recording incomplete", "Start or stop: " ShortcutText())
    Action.Text := "Start"
-   OpenNotice(Latest, s, separator ? SubStr(detail,separator+3) : "")
+   ; One window (#35): the panel makes way for the Recording saved window in the same place,
+   ; unless a new part of the call is starting.
+   at := ""
+   if !again && DllCall("IsWindowVisible","Ptr",Panel.Hwnd) {
+    Panel.GetPos(&px,&py)
+    at := "x" px " y" py
+    Panel.Hide()
+   }
+   OpenNotice(Latest, s, separator ? SubStr(detail,separator+3) : "", at)
+   ; Every recording is transcribed unless the user cancels (#35). A timer of its own, so a
+   ; question about the first download never holds up starting the next part of a call.
+   SetTimer(StartChecked.Bind(Latest, true), -100)
    if again {
     AppLog("The recording stopped early during a Teams call: start again")
     if Child
@@ -454,7 +474,7 @@ ShortcutText() {
 }
 ; The Recording saved window: one recording and its transcript. kind is "Saved" or "Incomplete";
 ; note is why it is incomplete. Hide keeps transcribing; the tray menu brings it back (#8).
-OpenNotice(wav,kind,note:="") {
+OpenNotice(wav,kind,note:="",at:="") {
  global Completion
  ReplaceNotice(wav,kind,note)
  Completion["Transcribe"].OnEvent("Click",TranscribeClick)
@@ -465,7 +485,7 @@ OpenNotice(wav,kind,note:="") {
  Completion.OnEvent("Close",HideNotice)
  Completion.OnEvent("Escape",HideNotice)
  ShowTranscribeState()
- Completion.Show("AutoSize NoActivate")
+ Completion.Show("AutoSize NoActivate " at)
 }
 ; Makes the new window before closing the old one, so the transcribing timer, which can run at any
 ; moment, never updates a closed window (#18).
@@ -548,8 +568,10 @@ RecordingTitle(wav) {
  stamp := m[1] m[2] m[3] m[4]
  return {name: m[5], when: FormatTime(stamp,"LongDate") ", " FormatTime(stamp,"HH:mm")}
 }
-; What the window says for a recording: tx is "", "busy", "ready" or "failed".
+; What the window says for a recording: tx is "", "queued", "busy", "ready" or "failed".
 NoticeView(kind,tx) {
+ if tx = "queued"
+  return {heading: "Waiting to transcribe", primary: "Cancel", again: false}
  if tx = "busy"
   return {heading: "Transcribing", primary: "Cancel", again: false}
  if tx = "ready"
@@ -1355,11 +1377,19 @@ ExitHandler(reason,code) {
 ; Transcribe.py runs WhisperX on the saved WAV and reports through transcribe.ini; the app then
 ; writes <recording>.txt and .srt next to the WAV. Left channel = Others, right = Me.
 TranscribeClick(*) {
- global CompletionWav
+ global CompletionWav, TxQueue
  tx := NoticeTx()
- if tx = "busy" {
-  StopTranscriber()
+ if tx = "queued" {
+  QueueRemove(TxQueue, CompletionWav)
+  AppLog("Transcribe cancelled while waiting: " CompletionWav)
+  QueueChanged()
   ShowTranscribeState()
+ } else if tx = "busy" {
+  AppLog("Transcribe cancelled: " CompletionWav)
+  StopTranscriber()
+  QueueChanged()   ; cancelled: not picked up again after a restart (#28)
+  ShowTranscribeState()
+  SetTimer(TranscribeNext, -1)
  } else if tx = "ready" {
   Run(Q(TranscriptPath(CompletionWav,"txt")))
  } else StartChecked(CompletionWav)
@@ -1370,17 +1400,89 @@ TranscribeAgain(*) {
  if NoticeBox("Make a new transcript? It replaces the one you have now.","Transcribe again","YesNo") = "Yes"
   StartChecked(CompletionWav)
 }
-StartChecked(wav) {
- global TxState
- if TxState = "Working" || TxState = "Installing"
-  NoticeBox("Another recording is being transcribed. Try again when it is done.","Transcribe")
- else if !FileExist(wav)
-  NoticeBox("The recording is no longer in its folder, so it cannot be transcribed.","Transcribe")
- else StartTranscribe(wav)
+; auto: started by a saved recording (#35), so a file that is gone is skipped without a question.
+StartChecked(wav, auto := false) {
+ global TxState, TxWav, TxQueue
+ if !FileExist(wav) {
+  if !auto
+   NoticeBox("The recording is no longer in its folder, so it cannot be transcribed.","Transcribe")
+  return
+ }
+ busy := TxState = "Working" || TxState = "Installing"
+ if (place := QueuePlace(TxQueue, wav, TxWav, busy)) {
+  AppLog("Transcribe waits, number " place " in line: " wav)
+  QueueChanged()
+  ShowTranscribeState()
+ } else if !busy
+  StartTranscribe(wav)
 }
-; The transcript state of the recording the window is about: "", "busy", "ready" or "failed".
+; One transcription at a time (#34). Adds wav to the end of queue unless it is being transcribed
+; (current, while busy) or already waiting. Returns its place in line, or 0 when it can start now
+; or is the one running.
+QueuePlace(queue, wav, current, busy) {
+ if busy && wav = current
+  return 0
+ for w in queue
+  if w = wav
+   return A_Index
+ if !busy
+  return 0
+ queue.Push(wav)
+ return queue.Length
+}
+; #28: the line on disk, the one being transcribed first, so the app goes on with it after a
+; restart. Its own UTF-16 file, since file names can have letters like Ø.
+SaveQueue(ini, current, busy, queue) {
+ text := busy && current != "" ? current : ""
+ for w in queue
+  text .= (text = "" ? "" : "|") w
+ if !FileExist(ini)
+  FileAppend("", ini, "UTF-16")
+ IniWrite(text, ini, "Queue", "Recordings")
+}
+; The saved line, without recordings that have left their folder.
+LoadQueue(ini) {
+ queue := []
+ for w in StrSplit(IniRead(ini, "Queue", "Recordings", ""), "|")
+  if w != "" && FileExist(w)
+   queue.Push(w)
+ return queue
+}
+; Keeps the line on disk in step. Never stops a transcription.
+QueueChanged() {
+ global AppDir, TxWav, TxState, TxQueue
+ try SaveQueue(AppDir "\queue.ini", TxWav, TxState = "Working" || TxState = "Installing", TxQueue)
+ catch as e
+  AppLog("Could not save the transcribe line: " e.Message)
+}
+; Takes wav out of the line. True when it was waiting.
+QueueRemove(queue, wav) {
+ for w in queue
+  if w = wav {
+   queue.RemoveAt(A_Index)
+   return true
+  }
+ return false
+}
+; Starts the next waiting recording when nothing is being transcribed. One that left its folder
+; is skipped.
+TranscribeNext() {
+ global TxQueue, TxState
+ while TxQueue.Length && TxState != "Working" && TxState != "Installing" {
+  wav := TxQueue.RemoveAt(1)
+  if FileExist(wav)
+   StartTranscribe(wav)
+  else AppLog("Not transcribed, no longer in its folder: " wav)
+ }
+ QueueChanged()
+}
+; The transcript state of the recording the window is about: "", "queued", "busy", "ready" or
+; "failed".
 NoticeTx() {
- global CompletionWav, TxWav, TxState
+ global CompletionWav, TxWav, TxState, TxQueue
+ for w in TxQueue
+  if w = CompletionWav
+   return "queued"
  if TxWav = CompletionWav && (TxState = "Working" || TxState = "Installing")
   return "busy"
  if TxWav = CompletionWav && TxState = "Error"
@@ -1388,14 +1490,18 @@ NoticeTx() {
  return FileExist(TranscriptPath(CompletionWav,"txt")) ? "ready" : ""
 }
 StartTranscribe(wav) {
- global TxState, TxWav, TxPid, TxStart, TxPercent, TxDetail, TxStatusPath, TxSegmentsPath, TxSetupPath
+ global TxState, TxWav, TxPid, TxStart, TxPercent, TxDetail, TxStatusPath, TxSegmentsPath, TxSetupPath, TxQueue
  py := FindTranscriber(EnvGet("LOCALAPPDATA"))
  if py = "" && TxState = "Installing" {
   TranscribeFailed("Setup finished, but the transcriber was not found. Try again.")
   return
  }
- if py = "" && NoticeBox("Transcribing runs on this PC, so nothing is uploaded. It needs a one-time download of about 5 GB.`n`nDownload now?","Get the transcriber","YesNo") != "Yes"
+ if py = "" && NoticeBox("Transcribing runs on this PC, so nothing is uploaded. It needs a one-time download of about 5 GB.`n`nDownload now?","Get the transcriber","YesNo") != "Yes" {
+  TxQueue := []   ; No: do not ask again for each waiting recording (#34)
+  QueueChanged()
+  ShowTranscribeState()
   return
+ }
  for path in [TxStatusPath, TxSegmentsPath, TxSetupPath]
   try FileDelete(path)
  global TxStep, TxResumed, TxDownload
@@ -1414,6 +1520,7 @@ StartTranscribe(wav) {
   return
  }
  SetTimer(TranscribePoll, 500)
+ QueueChanged()
  ShowTranscribeState()
 }
 TranscribePoll() {
@@ -1440,7 +1547,9 @@ TranscribePoll() {
     AppLog("Transcript ready: " TranscriptPath(TxWav,"txt"))
     TxState := "", TxPid := 0
     SetTimer(TranscribePoll, 0)
+    QueueChanged()
     AnnounceTranscript()
+    SetTimer(TranscribeNext, -1)
    } catch as e
     TranscribeFailed("The transcript could not be saved next to the recording. " e.Message)
   } else if s = "Error" || !alive
@@ -1453,7 +1562,9 @@ TranscribeFailed(detail) {
  AppLog("Transcribe failed: " detail " (details: " TxStatusPath ".log)")
  SetTimer(TranscribePoll, 0)
  TxState := "Error", TxDetail := detail, TxPid := 0
+ QueueChanged()
  AnnounceTranscript()
+ SetTimer(TranscribeNext, -1)   ; the next in line still gets its turn (#34)
 }
 ; Bring back the Recording saved window if it is about this recording; otherwise a tray message.
 AnnounceTranscript() {
@@ -1494,8 +1605,9 @@ ShowTranscribeState() {
  Completion["Again"].Visible := v.again
  status := Completion["TranscribeStatus"], bar := Completion["TranscribeProgress"]
  busy := tx = "busy"
- ; The transcriber has the file open: offer Rename again when it is done (#25).
- name := NoticeName(RecordingTitle(CompletionWav).name, !busy)
+ ; The transcriber has the file open: offer Rename again when it is done (#25). Not while it
+ ; waits either, or the line would point at a file that has moved (#34).
+ name := NoticeName(RecordingTitle(CompletionWav).name, !busy && tx != "queued")
  if Completion["FileName"].Text != name
   Completion["FileName"].Text := name
  if busy && TxState = "Working"
@@ -1510,7 +1622,9 @@ ShowTranscribeState() {
   status.Text := TranscribeStatusText(TxState, TxDetail, (A_TickCount - TxStart)//60000, TxState = "Working" ? TxDownload : "")
  else if tx = "failed"
   status.Text := TxDetail
- status.Visible := busy || tx = "failed"
+ else if tx = "queued"
+  status.Text := "Starts by itself when the one before it is done."
+ status.Visible := busy || tx = "failed" || tx = "queued"
  if LayoutNotice(Completion) && DllCall("IsWindowVisible","Ptr",Completion.Hwnd)
   Completion.Show("AutoSize NoActivate")
 }
@@ -1866,8 +1980,8 @@ HelpTopics() {
                 ["Panel.Status", "Status and recording time"],
                 ["Panel.Hint", "The shortcut, or what to do next"],
                 ["?Panel.Name", "The name. Click Rename to change it"],
-                ["?Panel.Others", "Sound from the call"],
-                ["?Panel.Me", "Sound from you"],
+                ["?Panel.Others", "From your speakers"],
+                ["?Panel.Me", "From your microphone"],
                 ["Panel.Action", "Start or stop recording"],
                 ["Panel.Settings", "Open settings"],
             ],
@@ -1953,9 +2067,9 @@ HelpTopics() {
             id: "transcribe",
             title: "Transcribe a recording",
             words: "transcribe transcript text subtitles srt whisper whisperx word notes minutes saved again redo older hide progress fast accurate model language",
-            what: "Turns a saved recording into text on this PC. Nothing is uploaded. Lines are marked Others or Me.",
+            what: "Every saved recording turns into text on this PC. Nothing is uploaded. Lines are marked Others or Me.",
             steps: [
-                "Click Transcribe when a recording is saved.",
+                "Save a recording. Transcribing starts by itself.",
                 "Click Hide to keep working. The tray icon's ring fills as it goes.",
                 "Click Open transcript when it is ready.",
                 "Older recordings are under Recordings in the tray menu.",
@@ -1967,13 +2081,16 @@ HelpTopics() {
                 ["?Saved.Step1", "The steps"],
                 ["?Saved.TranscribeProgress", "Progress"],
                 ["?Saved.TranscribeStatus", "Time so far, or the error"],
-                ["Saved.Transcribe", "Transcribe, cancel, or open the transcript"],
+                ["Saved.Transcribe", "Cancel, transcribe, or open the transcript"],
                 ["Saved.ShowFile", "Show it in Explorer"],
                 ["?Saved.Again", "Make a new transcript"],
                 ["Saved.Hide", "Hide. Transcribing goes on."],
             ],
             view: "Saved",
             more: [
+                "One recording is transcribed at a time. The next one waits and starts by itself.",
+                "Cancel stops the transcript, not the recording. Click Transcribe to make it later.",
+                "If the app closes while transcribing, it goes on where it stopped the next time it starts.",
                 "Fast suits English and takes about 3 times as long as the meeting.",
                 "For other languages, pick Accurate in Settings. It takes about 5 times as long.",
                 "The transcript is saved next to the recording, as a .txt file and as an .srt subtitle file.",

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.17.0 - 2026-12-01
+
+- Transcribe a recording: every recording is transcribed as soon as it is
+  saved. Click Cancel if you do not want it; the recording is kept. The
+  window opens where the panel was, so it all happens in one place (#35).
+- Transcribe a recording: one recording is transcribed at a time. The next
+  one waits and starts by itself, and Cancel takes it out of the line (#34).
+- Transcribe a recording: if the app closes while transcribing, it goes on
+  where it stopped the next time it starts, and so do the recordings waiting
+  in line. One you cancelled is left alone (#28).
+- Record a meeting: the sound bars say where each side comes from: Others is
+  your speakers, Me is your microphone (#33).
+
 ## 0.16.1 - 2026-12-01
 
 - Record a meeting: the Others and Me bars follow the sound at once, also in

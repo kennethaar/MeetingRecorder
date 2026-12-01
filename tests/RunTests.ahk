@@ -46,6 +46,8 @@ Tests := [
     ["Transcribing shows its steps, a moving bar while getting ready, and a ring on the tray icon (#12)", TestTranscribeProgress],
     ["A model download shows how much is done and the time left; the word-timing model downloads in the background (#16)", TestModelDownload],
     ["Recording saved window says what is new and offers to transcribe again (#8)", TestNoticeView],
+    ["Recordings are transcribed one at a time, in the order they were saved (#34)", TestTranscribeQueue],
+    ["After a restart, the stopped and waiting transcriptions go on, in order (#28)", TestQueueAfterRestart],
     ["A new Recording saved window while transcribing shows no errors (#18)", TestNoticeReplaced],
     ["Tray menu shows transcribing, recordings, Help and About (#8)", TestTrayMenu],
     ["Tray menu › Recordings lists the newest recordings to open (#11)", TestRecentRecordings],
@@ -307,7 +309,9 @@ TestPanelLevels() {
             SetPanelLevels(p, true, c[1])
             for name in ["OthersLabel", "Others", "MeLabel", "Me"]
                 Check(p[name].Visible, "'" c[1] "': " name " is not on the panel while recording")
-            Check(p["OthersLabel"].Text = "Others" && p["MeLabel"].Text = "Me", "The bars are labelled '" p["OthersLabel"].Text "' and '" p["MeLabel"].Text "'")
+            ; #33: the labels say where each side comes from, so nobody has to guess.
+            Check(p["OthersLabel"].Text = "Others " Chr(0xB7) " your speakers" && p["MeLabel"].Text = "Me " Chr(0xB7) " your microphone"
+                , "The bars are labelled '" p["OthersLabel"].Text "' and '" p["MeLabel"].Text "'")
             Check(p["Others"].Value = c[2] && p["Me"].Value = c[3], "'" c[1] "' shows Others " p["Others"].Value " and Me " p["Me"].Value ", expected " c[2] " and " c[3])
         }
         p["Name"].GetPos(, &nameY, , &nameH)
@@ -989,6 +993,7 @@ TestNoticeView() {
         ["Saved", "ready", "Transcript ready", "Open transcript", true],
         ["Incomplete", "ready", "Transcript ready", "Open transcript", true],
         ["Saved", "failed", "Transcription failed", "Try again", false],
+        ["Saved", "queued", "Waiting to transcribe", "Cancel", false],
     ]
     for c in cases {
         v := NoticeView(c[1], c[2])
@@ -998,6 +1003,42 @@ TestNoticeView() {
     for name, kind in Map("C:\Rec\a - Recording - 1a2b3c4d.wav", "Saved", "C:\Rec\a - Recording - 1a2b3c4d - Incomplete.wav", "Incomplete"
         , "C:\Rec\a - Recording - 1a2b3c4d - Recovered incomplete.wav", "Incomplete")
         Check(RecordingKind(name) = kind, name " was taken as " RecordingKind(name))
+}
+
+; #34: two recordings saved close together started two transcriptions at once, which the PC
+; cannot carry. Only one runs; the others wait in the order they were saved, each only once, and
+; a waiting one can be taken out of the line.
+TestTranscribeQueue() {
+    a := "C:\Rec\a.wav", b := "C:\Rec\b.wav", c := "C:\Rec\c.wav"
+    q := []
+    Check(QueuePlace(q, a, "", false) = 0 && !q.Length, "Nothing runs: a must start now, not wait")
+    Check(QueuePlace(q, a, a, true) = 0 && !q.Length, "a is being transcribed: it must not wait as well")
+    Check(QueuePlace(q, b, a, true) = 1 && QueuePlace(q, c, a, true) = 2, "b and c must wait 1st and 2nd behind a")
+    Check(QueuePlace(q, b, a, true) = 1 && q.Length = 2, "b added twice must wait once: " q.Length " waiting")
+    Check(QueueRemove(q, b) && q.Length = 1 && q[1] = c, "Cancel on b must take it out and leave c")
+    Check(!QueueRemove(q, b), "Taking out b again must say it was not waiting")
+}
+
+; #28: closing the app while transcribing lost that transcription and every waiting one. The line
+; is kept on disk, the one being transcribed first, and read back in order. A recording that has
+; left its folder, or that was cancelled, is not picked up again. Names like Ø survive.
+TestQueueAfterRestart() {
+    dir := A_Temp "\MeetingRecorder-queue-" A_TickCount
+    DirCreate(dir)
+    try {
+        ini := dir "\queue.ini"
+        a := dir "\a Møte.wav", b := dir "\b.wav", c := dir "\c.wav", gone := dir "\gone.wav"
+        for f in [a, b, c]
+            FileAppend("", f)
+        SaveQueue(ini, a, true, [b, gone, c])
+        q := LoadQueue(ini)
+        Check(Join(q) = Join([a, b, c]), "Read back: " Join(q))
+        SaveQueue(ini, a, false, [c])   ; a was cancelled or is done, b was taken out
+        Check(Join(LoadQueue(ini)) = Join([c]), "After a and b left the line: " Join(LoadQueue(ini)))
+        SaveQueue(ini, "", false, [])
+        Check(!LoadQueue(ini).Length, "An empty line must read back empty")
+        Check(!LoadQueue(dir "\none.ini").Length, "No file must read back empty")
+    } finally DirDelete(dir, true)
 }
 
 ; #18: a recording saved while another was transcribing showed "Gui has no window" errors. The old
