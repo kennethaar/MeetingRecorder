@@ -23,11 +23,14 @@ StartupLink := A_Startup "\Meeting Recorder.lnk"
 ; while it is not connected.
 Microphone := IniRead(Config, "Settings", "Microphone", "")
 MicrophoneName := IniRead(Config, "Settings", "MicrophoneName", "")
+; Speakers for Others (#36): device id, or "" for every speaker and headset that is on.
+Speakers := IniRead(Config, "Settings", "Speakers", "")
+SpeakersName := IniRead(Config, "Settings", "SpeakersName", "")
 ; Speech model for Transcribe (#15): large-v3-turbo (Fast) or large-v3 (Accurate).
 SpeechModel := IniRead(Config, "Settings", "Model", "large-v3-turbo") = "large-v3" ? "large-v3" : "large-v3-turbo"
 InCall := false        ; a Teams call is using the microphone
-; The recording and the Teams call (#17): "Started" = started for a call, Keep recording or
-; Discard; "Ended" = the call ended while recording, Stop or Keep recording; "Again" = started
+; The recording and the Teams call (#17): "Started" = started for a call, Discard offered;
+; "Ended" = the call ended while recording, Stop to save; "Again" = started
 ; again after the last part stopped early (#22); "" = no question.
 CallPhase := ""
 RecPath := ""          ; the recording being made (.partial.wav)
@@ -59,8 +62,6 @@ TxSetupPath := AppDir "\transcriber-setup.ini"
 Panel := MakePanel()
 Action := Panel["Action"]
 Action.OnEvent("Click", ActionClick)
-SettingsButton := Panel["Settings"]
-SettingsButton.OnEvent("Click", Settings)
 NotNow := Panel["NotNow"]
 NotNow.OnEvent("Click", NotNowClick)
 Panel["Name"].OnEvent("Click", (*) => OpenRename("recording"))
@@ -72,8 +73,7 @@ OnMessage(0x0404, TrayIconEvent)
 OnExit(ExitHandler)
 A_TrayMenu.Delete()
 BuildTrayMenu(A_TrayMenu)
-; One click on the tray icon opens the panel (#9).
-A_TrayMenu.ClickCount := 1
+; One click on the tray icon opens the panel (#9); TrayIconEvent does it, without a menu item (#37).
 try Hotkey(Shortcut, Toggle)
 catch as e {
  AppLog("Shortcut " Shortcut " is unavailable: " e.Message)
@@ -98,16 +98,18 @@ if TxQueue.Length {
  AppLog("Going on with " TxQueue.Length " recording(s) to transcribe")
  SetTimer(TranscribeNext, -10000)
 }
+; First start (#37): the defaults work, so say how to start and get out of the way. Settings is in
+; the tray menu for anyone who needs it.
 if !FileExist(Config) {
- MsgBox("Meeting Recorder records your calls on this PC. Start or stop with " ShortcutText() ".`n`nWhen a Teams call starts, it starts recording at once. Click Discard if you do not want it.`n`nMuting yourself in the call may not mute the recording. Others are not told that you record, so follow the rules where you work.", "Welcome to Meeting Recorder", "Iconi")
- Settings()
+ MsgBox("Meeting Recorder records your calls on this PC and writes down what was said.`n`nJoin a Teams call, or press " ShortcutText() ". The transcript is written when the recording is saved.`n`nMuting yourself in the call may not mute the recording. Others are not told that you record, so follow the rules where you work.", "Welcome to Meeting Recorder", "Iconi")
+ IniWrite(Folder, Config, "Settings", "Folder")
 }
 
 ; ---------------------------------------------------------------- windows (#9)
 ; Layout rules, checked by the layout test: the same margin all round, buttons at the bottom
 ; right, and no space held for hidden controls. Text that may be too long ends in "..." (0x4000).
-; The panel: what is happening, a quiet hint below it, and two buttons. Discard / Keep recording
-; (vNotNow) takes the place of Settings while the panel asks about a Teams call.
+; The panel: what is happening, a quiet hint below it, and one button. Discard (vNotNow) joins it
+; while a Teams call is on (#17, #37).
 MakePanel() {
  g := Gui("+AlwaysOnTop +ToolWindow +E0x08000000", "Meeting Recorder")
  g.MarginX := 14, g.MarginY := 12
@@ -123,9 +125,9 @@ MakePanel() {
   g.AddProgress("v" side[1] " x+6 w124 h10 Range0-101 Hidden", 0)
  }
  g.SetFont("s10 cDefault")
- g.AddButton("vAction xm y+10 w136 Default", "Start")
- g.AddButton("vSettings x+8 w136", "Settings")
- g.AddButton("vNotNow xp yp w136 Hidden", "Not now")
+ ; One button that says what it does (#37); Discard joins it while a Teams call is on.
+ g.AddButton("vAction xm y+10 w280 Default", "Start recording")
+ g.AddButton("vNotNow x+8 w136 Hidden", "Discard")
  LayoutPanel(g)
  return g
 }
@@ -145,8 +147,9 @@ LayoutPanel(g) {
    g[row].Move(,y + (h - 10)//2)
    y += h
   }
- for name in ["Action","Settings","NotNow"]
-  g[name].Move(,y + 10)
+ ; Action fills the row alone, or shares it with Discard.
+ g["Action"].Move(,y + 10, g["NotNow"].Visible ? 136 : 280)
+ g["NotNow"].Move(14 + 136 + 8, y + 10)
 }
 ; The sound bars while recording (#24). levels is "<others> <me>", 0-100 each, from the capture
 ; engine; anything else shows empty bars.
@@ -206,9 +209,9 @@ PanelLines(state, shortcut) {
  if state = "Installing"
   return {status: "Getting ready...", hint: "The first start takes a minute."}
  if state = "Manual only"
-  return {status: "Ready to record", hint: "Start or stop: " shortcut}
+  return {status: "Ready to record", hint: "Or press " shortcut}
  if state = "Starting"
-  return {status: "Starting...", hint: "Start or stop: " shortcut}
+  return {status: "Starting...", hint: "Stop: " shortcut}
  if state = "Saving"
   return {status: "Saving...", hint: "Keep the app open until it is saved."}
  return {status: state, hint: ""}
@@ -333,12 +336,12 @@ Toggle(*) {
   RecPath := name, PendingTitle := ""
   if title != ""
    try SaveMeetingHint(AppDir "\meetings.ini", id, title, MeetingPeople)   ; never blocks a recording
-  AppLog("Start recording" (InCall ? " for a Teams call" : "") ": " name (Microphone = "" ? "" : ", microphone " MicrophoneName))
+  AppLog("Start recording" (InCall ? " for a Teams call" : "") ": " name (Microphone = "" ? "" : ", microphone " MicrophoneName) (Speakers = "" ? "" : ", speakers " SpeakersName))
   State := "Starting"
   ShowState()
   Action.Text := "Stop"
   ShowPanel()
-  Run(PSCommand("Record") " -Output " Q(name) " -Status " Q(StatusPath) " -Stop " Q(StopPath) " -ParentId " DllCall("GetCurrentProcessId") (Microphone = "" ? "" : " -Microphone " Q(Microphone)),, "Hide", &Child)
+  Run(PSCommand("Record") " -Output " Q(name) " -Status " Q(StatusPath) " -Stop " Q(StopPath) " -ParentId " DllCall("GetCurrentProcessId") (Microphone = "" ? "" : " -Microphone " Q(Microphone)) (Speakers = "" ? "" : " -Speakers " Q(Speakers)),, "Hide", &Child)
   StartTick := A_TickCount
  } catch as e {
   AppLog("Cannot start recording: " e.Message)
@@ -388,7 +391,7 @@ Poll() {
     PendingTitle := ""
     State := "Manual only"
     ShowState()
-    Action.Text := "Start"
+    Action.Text := "Start recording"
     if !PanelWasVisible
      Panel.Hide()
     return
@@ -407,8 +410,8 @@ Poll() {
    Latest := wav
    IniWrite(Latest,Config,"Settings","Latest")
    State := "Manual only"
-   SetStatus(s = "Saved" ? "Recording saved" : "Recording incomplete", "Start or stop: " ShortcutText())
-   Action.Text := "Start"
+   SetStatus(s = "Saved" ? "Recording saved" : "Recording incomplete", "Or press " ShortcutText())
+   Action.Text := "Start recording"
    ; One window (#35): the panel makes way for the Recording saved window in the same place,
    ; unless a new part of the call is starting.
    at := ""
@@ -434,13 +437,13 @@ Poll() {
    SetCallPhase(""), Discarding := false, PendingTitle := ""
    State := "Attention required"
    SetStatus("Recording failed", "Look in the recording folder for rescued audio.")
-   Action.Text := "Start"
+   Action.Text := "Start recording"
    ShowPanel()
    MsgBox(detail "`n`nCheck the recording folder for recovery audio. If setup failed, use Repair audio backend in Settings.","Recording needs attention")
   } else if s = "Ready" && State = "Installing" {
    State := "Manual only"
    ShowState()
-   Action.Text := "Start"
+   Action.Text := "Start recording"
   }
  }
  if State = "Recording" {
@@ -457,11 +460,12 @@ Poll() {
    SetCallPhase(""), Discarding := false, PendingTitle := ""
    State := "Attention required"
    SetStatus("Recording stopped", "Look in the recording folder for rescued audio.")
-   Action.Text := "Start"
+   Action.Text := "Start recording"
    ShowPanel()
   }
  }
  SetPanelName(Panel, State = "Recording" || State = "Starting", PendingTitle != "" ? PendingTitle : RecordingTitle(StrReplace(RecPath,".partial.wav",".wav")).name)
+ SetTrayAction(A_TrayMenu, TrayActionText(State))
  static logged := ""
  if State != logged
   AppLog("State: " (logged := State))
@@ -478,9 +482,7 @@ OpenNotice(wav,kind,note:="",at:="") {
  global Completion
  ReplaceNotice(wav,kind,note)
  Completion["Transcribe"].OnEvent("Click",TranscribeClick)
- Completion["ShowFile"].OnEvent("Click",(*) => ShowInExplorer(CompletionWav))
- Completion["Again"].OnEvent("Click",TranscribeAgain)
- Completion["Hide"].OnEvent("Click",HideNotice)
+ Completion["ShowFile"].OnEvent("Click",(ctrl,id) => id = "again" ? TranscribeAgain() : ShowInExplorer(CompletionWav))
  Completion["FileName"].OnEvent("Click",(*) => OpenRename(CompletionWav))
  Completion.OnEvent("Close",HideNotice)
  Completion.OnEvent("Escape",HideNotice)
@@ -512,14 +514,11 @@ MakeNotice(wav,kind,note) {
  g.SetFont("s9 c595959")
  g.AddText("vWhen w480" (when = "" ? " Hidden" : ""),when)
  g.SetFont("s10 cDefault")
- loop 4
-  g.AddText("vStep" A_Index " w480 Hidden")
  g.AddProgress("vTranscribeProgress w480 h8 Hidden")
  g.AddText("vTranscribeStatus w480 Hidden")
- g.AddButton("vTranscribe w130 Default","Transcribe")
- g.AddButton("vShowFile x+8 w100","Show file")
- g.AddButton("vAgain x+8 w130 Hidden","Transcribe again")
- g.AddButton("vHide x416 yp w80","Hide")
+ ; One button (#37). The rest are quiet links above it; closing the window hides it.
+ g.AddLink("vShowFile w480",NoticeLinks(false))
+ g.AddButton("vTranscribe x366 w130 Default","Transcribe")
  LayoutNotice(g)
  return g
 }
@@ -528,12 +527,12 @@ LayoutNotice(g) {
  g["Heading"].GetPos(,&y,,&h)
  y += h
  started := false   ; the transcribing rows start 12 px below the recording's name and time
- for row in [["FileName",6],["When",2],["Step1",2],["Step2",2],["Step3",2],["Step4",2],["TranscribeProgress",8],["TranscribeStatus",6]] {
+ for row in [["FileName",6],["When",2],["TranscribeProgress",8],["TranscribeStatus",6],["ShowFile",12]] {
   c := g[row[1]]
   if !c.Visible
    continue
   gap := row[2]
-  if !started && row[1] != "FileName" && row[1] != "When"
+  if !started && row[1] != "FileName" && row[1] != "When" && row[1] != "ShowFile"
    gap := 12, started := true
   if c.Type = "Text"
    FitHeight(c)
@@ -541,10 +540,9 @@ LayoutNotice(g) {
   c.Move(,y += gap)
   y += h
  }
- y += 16
+ y += 12
  g["Transcribe"].GetPos(,&was)
- for name in ["Transcribe","ShowFile","Again","Hide"]
-  g[name].Move(,y)
+ g["Transcribe"].Move(,y)
  return was != y
 }
 ; Makes a text control as tall as its wrapped text.
@@ -580,6 +578,10 @@ NoticeView(kind,tx) {
   return {heading: "Transcription failed", primary: "Try again", again: false}
  return {heading: kind = "Incomplete" ? "Recording saved, but incomplete" : "Recording saved", primary: "Transcribe", again: false}
 }
+; The links under a recording (#37): Show in folder, and Transcribe again once it has a transcript.
+NoticeLinks(again) {
+ return '<a id="show">Show in folder</a>' (again ? "  " Chr(0xB7) '  <a id="again">Transcribe again</a>' : "")
+}
 RecordingKind(wav) {
  return RegExMatch(wav,"i) incomplete\.wav$") ? "Incomplete" : "Saved"
 }
@@ -602,24 +604,13 @@ ShowInExplorer(wav) {
   Run("explorer.exe /select," Q(wav))
  else NoticeBox("The recording is no longer in its folder.","Meeting Recorder")
 }
-; Tray menu › Recordings › Other recording...: any saved recording, also an older one (#11).
-PickRecording(*) {
- global Folder
- path := FileSelect(1,Folder "\","Open a recording","Recordings (*.wav)")
- if path = ""
-  return
- if RegExMatch(path,"i)\.partial\.wav$") {
-  NoticeBox("This recording is still being made. Open it when it is saved.","Meeting Recorder")
-  return
- }
- OpenRecording(path)
-}
+; Tray menu › Recordings: opens the window for one recording (#11).
 OpenRecording(wav,*) {
  if FileExist(wav)
   OpenNotice(wav,RecordingKind(wav))
  else NoticeBox("The recording is no longer in its folder.","Meeting Recorder")
 }
-; Tray menu › Recordings: the 8 newest saved recordings, newest first, then Other recording... (#11).
+; Tray menu › Recordings: the 8 newest saved recordings, newest first, then Open folder (#11, #37).
 BuildRecordingsMenu(sub,folder,now:="") {
  sub.Delete()
  used := Map()
@@ -637,7 +628,7 @@ BuildRecordingsMenu(sub,folder,now:="") {
   sub.Disable("No recordings yet")
  }
  sub.Add()
- sub.Add("Other recording...",PickRecording)
+ sub.Add("Open folder",OpenFolder)   ; for older ones (#37)
 }
 ; Saved recordings in the folder, newest first: by the time in the name, else when last changed.
 RecentRecordings(folder,count) {
@@ -673,8 +664,18 @@ RecentLabel(wav,now:="") {
 ; Fills Recordings again just before the tray menu opens, so it shows what is in the folder now.
 TrayIconEvent(wParam,lParam,*) {
  global RecentMenu, Folder
- if lParam = 0x205 || lParam = 0x7B
+ action := TrayClick(lParam)
+ if action = "menu"
   BuildRecordingsMenu(RecentMenu,Folder)
+ else if action = "panel"
+  ShowPanel()
+}
+; What a mouse message on the tray icon does: "panel" for a click (#9), "menu" for a right-click
+; (Recordings is brought up to date first), "" for anything else.
+TrayClick(lParam) {
+ if lParam = 0x202
+  return "panel"
+ return lParam = 0x205 || lParam = 0x7B ? "menu" : ""
 }
 ShowTranscribing(*) {
  global Completion, CompletionWav, TxWav
@@ -682,25 +683,28 @@ ShowTranscribing(*) {
   Completion.Show("AutoSize NoActivate")
  else OpenNotice(TxWav,RecordingKind(TxWav))
 }
+; Five items (#37): what to do now, Recordings, Settings, Help (with the version) and Exit.
 BuildTrayMenu(m) {
- m.Add("Open Meeting Recorder",ShowPanel)
- m.Default := "Open Meeting Recorder"
- m.Add()
- m.Add("Start / stop recording",Toggle)
+ m.Add("Start recording",Toggle)
  global RecentMenu := Menu()
  BuildRecordingsMenu(RecentMenu,"")
  m.Add("Recordings",RecentMenu)
- m.Add("Open recordings folder",OpenFolder)
  m.Add()
  m.Add("Settings",Settings)
- help := Menu()
- for topic in HelpTopics()
-  help.Add(topic.title,ShowHelp.Bind(topic))
- m.Add("Help",help)
- m.Add("About Meeting Recorder",ShowAbout)
- m.Add()
- m.Add("Restart",Restart)
+ m.Add("Help",ShowAbout)
  m.Add("Exit",Quit)
+}
+; The first item says what it will do: Start recording, or Stop recording while it records.
+TrayActionText(state) {
+ return state = "Recording" || state = "Starting" ? "Stop recording" : "Start recording"
+}
+SetTrayAction(m,text) {
+ static shown := Map()
+ had := shown.Has(m.Handle) ? shown[m.Handle] : "Start recording"
+ if had = text
+  return
+ m.Rename(had,text)
+ shown[m.Handle] := text
 }
 ; The top line of the tray menu while transcribing; "" when there is nothing to show.
 ; Steps 1 and 2 have no percent yet, so they say getting ready instead of 0% (#12).
@@ -718,21 +722,6 @@ TranscribeTip(percent,step,detail) {
 }
 ; The Recording saved window while transcribing: the steps, the finished ones ticked and the one
 ; now in bold, and a bar that moves by itself until there is a percent to show (#12).
-ShowSteps(g,step,resumed,percent,downloading:=false) {
- names := [(downloading ? "Download" : "Load") " the speech model","Find where people speak","Write down what others said","Write down what you said"]
- loop 4 {
-  c := g["Step" A_Index]
-  done := A_Index < step || (resumed && A_Index = 3)
-  c.Text := (A_Index = step ? "●" : done ? "✓" : "○") " " names[A_Index] (resumed && A_Index = 3 ? " (saved earlier)" : "")
-  c.SetFont(A_Index = step ? "w600" : "w400")
-  c.Visible := true
- }
- bar := g["TranscribeProgress"]
- SetMarquee(bar, step <= 2)
- if step > 2
-  bar.Value := percent
- bar.Visible := true
-}
 SetMarquee(bar,on) {
  if on = !!(ControlGetStyle(bar) & 0x8)
   return
@@ -873,7 +862,7 @@ HelpView(view) {
    : {g: MakeNotice(Latest != "" ? Latest : Folder "\Recording.wav","Saved",""), temp: true}
  if SettingsHwnd && WinExist(SettingsHwnd) && WinGetMinMax(SettingsHwnd) != -1
   return {g: GuiFromHwnd(SettingsHwnd), temp: false}
- return {g: MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child)), temp: true}
+ return {g: MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child),SpeakerList(),Speakers,SpeakersName), temp: true}
 }
 ; A picture of window g for help (#29): its inside, shrunk to fit boxW x boxH points, with a
 ; numbered blue badge on each legend thing that is on screen. A hidden window is shown off screen
@@ -1034,24 +1023,33 @@ MakeHelp(topic,shot := 0,page := "main") {
 AboutText(version) {
  return "Meeting Recorder`nVersion " version "`n`nRecords your calls and turns them into text, all on this PC."
 }
+; Tray menu › Help (#37): the version, then every help topic as a link.
 ShowAbout(*) {
  global AppVersion
  static g := 0
  if IsObject(g)
   try g.Destroy()
- g := MakeAbout(AppVersion,A_ScriptDir "\MeetingRecorder.ico")
+ topics := HelpTopics()
+ g := MakeAbout(AppVersion,A_ScriptDir "\MeetingRecorder.ico",topics)
+ g["Topics"].OnEvent("Click",(ctrl,id) => (g.Hide(), ShowHelp(topics[Integer(id)])))
  g["OK"].OnEvent("Click",(*) => g.Hide())
  g.OnEvent("Escape",(*) => g.Hide())
  g.Show()
 }
-MakeAbout(version,icon) {
- g := Gui("-MinimizeBox","About Meeting Recorder")
+MakeAbout(version,icon,topics := "") {
+ if !IsObject(topics)
+  topics := HelpTopics()
+ links := ""
+ for topic in topics
+  links .= (A_Index > 1 ? "`n" : "") '<a id="' A_Index '">' topic.title '</a>'
+ g := Gui("-MinimizeBox","Meeting Recorder")
  g.MarginX := 16, g.MarginY := 14
  g.SetFont("s10","Segoe UI")
  g.AddPicture("w48 h48",icon)
  g.AddText("x+16 yp w380",AboutText(version))
- g.AddLink("xp y+8 w380",'<a href="https://github.com/kennethaar/MeetingRecorder">Project page on GitHub</a>')
- g.AddButton("vOK x370 y+16 w90 Default","OK")
+ g.AddLink("vTopics xp y+12 w380",links)
+ g.AddLink("xp y+12 w380",'<a href="https://github.com/kennethaar/MeetingRecorder">Project page on GitHub</a>')
+ g.AddButton("vOK x370 y+16 w90 Default","Close")
  return g
 }
 OpenFolder(*) {
@@ -1107,18 +1105,21 @@ Settings(*) {
   return
  }
  ; Only offered when classic Outlook is installed; new Outlook has no local calendar access.
- g := MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child))
+ g := MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child),SpeakerList(),Speakers,SpeakersName)
  SettingsHwnd := g.Hwnd
  f := g["Folder"], h := g["Shortcut"], d := g["Detect"], st := g["Startup"]
  c := 0
  try c := g["Calendar"]
- ; The level bar (#14) follows the microphone picked in the list.
+ ; The level bars (#14, #36) follow the microphone and the speakers picked in the lists.
  meter := MicMeterOpen(MicChoice(g).id)
  g["Microphone"].OnEvent("Change",(*) => (MicMeterClose(meter), meter := MicMeterOpen(MicChoice(g).id)))
+ spkMeter := MicMeterOpen(SpeakerChoice(g).id, 0)
+ g["Speakers"].OnEvent("Change",(*) => (MicMeterClose(spkMeter), spkMeter := MicMeterOpen(SpeakerChoice(g).id, 0)))
  SetTimer(LevelTick,50)
  g["Browse"].OnEvent("Click",(*) => BrowseFolder(f))
  g["Log"].OnEvent("Click",OpenLog)
  g["Repair"].OnEvent("Click",(*) => (g["Repair"].Enabled := false, Repair()))
+ g["Restart"].OnEvent("Click",(*) => (CloseSettings(), Restart()))
  g["Save"].OnEvent("Click",SaveSettings)
  g["Cancel"].OnEvent("Click",CloseSettings)
  g.OnEvent("Escape",CloseSettings)
@@ -1126,14 +1127,16 @@ Settings(*) {
  g.Show()
  LevelTick() {
   try ShowLevel(g,MicMeterPeak(meter),MicMuted(meter))
+  try ShowLevel(g,MicMeterPeak(spkMeter),MicMuted(spkMeter),"SpeakerLevel","Play a sound to test it")
  }
  CloseSettings(*) {
   SetTimer(LevelTick,0)
   MicMeterClose(meter)
+  MicMeterClose(spkMeter)
   g.Destroy()
  }
  SaveSettings(*) {
-  global Folder, Shortcut, Config, DetectOn, CalendarOn, Microphone, MicrophoneName, SpeechModel, StartupOn
+  global Folder, Shortcut, Config, DetectOn, CalendarOn, Microphone, MicrophoneName, SpeechModel, StartupOn, Speakers, SpeakersName
   try {
    newKey := h.Value
    if newKey = ""
@@ -1156,13 +1159,17 @@ Settings(*) {
    Microphone := m.id, MicrophoneName := m.id = "" ? "" : m.name
    IniWrite(Microphone,Config,"Settings","Microphone")
    IniWrite(MicrophoneName,Config,"Settings","MicrophoneName")
+   o := SpeakerChoice(g)
+   Speakers := o.id, SpeakersName := o.id = "" ? "" : o.name
+   IniWrite(Speakers,Config,"Settings","Speakers")
+   IniWrite(SpeakersName,Config,"Settings","SpeakersName")
    SpeechModel := ModelChoice(g)
    IniWrite(SpeechModel,Config,"Settings","Model")
    StartupOn := st.Value = 1
    IniWrite(StartupOn ? 1 : 0,Config,"Settings","Startup")
    if (change := SetStartWithWindows(StartupOn,StartupLink)) != ""
     AppLog(change)
-   AppLog("Settings saved: folder " Folder ", shortcut " Shortcut ", start with Windows " StartupOn ", Teams " DetectOn ", Outlook " CalendarOn ", microphone " (Microphone = "" ? "Windows default" : MicrophoneName) ", model " SpeechModel)
+   AppLog("Settings saved: folder " Folder ", shortcut " Shortcut ", start with Windows " StartupOn ", Teams " DetectOn ", Outlook " CalendarOn ", microphone " (Microphone = "" ? "Windows default" : MicrophoneName) ", speakers " (Speakers = "" ? "all" : SpeakersName) ", model " SpeechModel)
    CloseSettings()
   } catch as e {
    AppLog("Settings not saved: " e.Message)
@@ -1171,22 +1178,11 @@ Settings(*) {
  }
 }
 ; Folder with Browse beside it, the shortcut, the Teams choices, then Save and Cancel.
-MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micName := "",model := "",startup := true,busy := false) {
- ; Microphones (#14): a stored one that is not connected now stays listed, so Save keeps it.
- list := IsObject(mics) ? mics.Clone() : [{id: "", name: "Windows default"}]
- pick := 1
- for m in list
-  if m.id = mic
-   pick := A_Index
- if mic != "" && pick = 1 {
-  list.InsertAt(2, {id: mic, name: micName, missing: true})
-  pick := 2
- }
- names := []
- for m in list
-  names.Push(m.HasOwnProp("missing") ? m.name " (not connected)" : m.name)
+MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micName := "",model := "",startup := true,busy := false,speakers := "",spk := "",spkName := "") {
+ m := SourceItems(IsObject(mics) ? mics : [{id: "", name: "Windows default"}], mic, micName)
+ o := SourceItems(IsObject(speakers) ? speakers : [{id: "", name: "All speakers and headsets"}], spk, spkName)
  g := Gui("-MinimizeBox","Meeting Recorder settings")
- g.Mics := list
+ g.Mics := m.list, g.Speakers := o.list
  g.MarginX := 16, g.MarginY := 14
  g.SetFont("s10","Segoe UI")
  g.AddText("w440","Save recordings in")
@@ -1195,14 +1191,22 @@ MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micNam
  g.AddButton("vBrowse x+8 yp w92 h" h,"Browse...")
  g.AddText("xm y+14 w440","Shortcut to start and stop")
  g.AddHotkey("vShortcut y+4 w200",shortcut)
- g.AddText("xm y+14 w440","Microphone")
- g.AddDropDownList("vMicrophone y+4 w440 Choose" pick,names)
- g.AddProgress("vLevel y+8 w300 h10 Range0-100",0)
- g.AddText("vLevelHint x+8 yp-4 w132","Talk to test it")
- ; Speech model (#15): Fast (turbo) unless Accurate (large-v3) is stored.
- g.AddText("xm y+12 w440","Transcribe with")
- g.AddDropDownList("vModel y+4 w440 Choose" (model = "large-v3" ? 2 : 1),["Fast - English, about 3 times as long as the meeting","Accurate - other languages, about 5 times as long"])
- g.AddCheckbox("vStartup xm y+14 Checked" startup,"Start with Windows")
+ ; Others above Me, named like the bars on the panel (#33, #36).
+ g.AddText("vSpeakersLabel xm y+14 w440","Others " Chr(0xB7) " your speakers")
+ g.AddDropDownList("vSpeakers y+4 w440 Choose" o.pick,o.names)
+ g.AddProgress("vSpeakerLevel y+8 w260 h10 Range0-100",0)
+ g.AddText("vSpeakerLevelHint x+8 yp-4 w172","Play a sound to test it")
+ g.AddText("vMicrophoneLabel xm y+12 w440","Me " Chr(0xB7) " your microphone")
+ g.AddDropDownList("vMicrophone y+4 w440 Choose" m.pick,m.names)
+ g.AddProgress("vLevel y+8 w260 h10 Range0-100",0)
+ g.AddText("vLevelHint x+8 yp-4 w172","Talk to test it")
+ ; Speech model (#15): Fast (turbo) unless Accurate (large-v3) is stored. Asked as the language of
+ ; the meetings, which people know, not the model (#37).
+ g.AddText("vModelLabel xm y+12 w440","Meetings are mostly in")
+ g.AddDropDownList("vModel y+4 w440 Choose" (model = "large-v3" ? 2 : 1),["English - about 3 times as long as the meeting","Another language - about 5 times as long"])
+ ; What the app does by itself, under one heading (#37).
+ g.AddText("vAuto xm y+18 w440","Automatic")
+ g.AddCheckbox("vStartup y+6 Checked" startup,"Start with Windows")
  g.AddCheckbox("vDetect y+8 Checked" detect,"Record when a Teams call starts")
  if outlook
   g.AddCheckbox("vCalendar y+8 Checked" calendar,"Name recordings after the meeting in classic Outlook")
@@ -1210,12 +1214,48 @@ MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micNam
  g.AddText("vTrouble xm y+18 w440","If something goes wrong")
  g.AddButton("vLog y+4","Open log file")
  g.AddButton("vRepair x+8 yp" (busy ? " Disabled" : ""),"Repair audio backend")
+ g.AddButton("vRestart x+8 yp","Restart the app")   ; from the tray menu (#37)
  g.AddButton("vSave x264 y+18 w92 Default","Save")
  g.AddButton("vCancel x+8 w92","Cancel")
  return g
 }
 ; ---------------------------------------------------------------- microphone choice (#14)
 ; Windows Core Audio through COM: IMMDeviceEnumerator, IMMDevice, IAudioClient, IAudioMeterInformation.
+; The items of a sound source list (#14, #36): a stored device that is not connected now stays
+; listed, so Save keeps it. Returns {list, names, pick}.
+SourceItems(devices, id, name) {
+ list := devices.Clone()
+ pick := 1
+ for d in list
+  if d.id = id
+   pick := A_Index
+ if id != "" && pick = 1 {
+  list.InsertAt(2, {id: id, name: name, missing: true})
+  pick := 2
+ }
+ names := []
+ for d in list
+  names.Push(d.HasOwnProp("missing") ? d.name " (not connected)" : d.name)
+ return {list: list, names: names, pick: pick}
+}
+; Every speaker and headset that is on, after "All speakers and headsets" (#36).
+SpeakerList() {
+ list := [{id: "", name: "All speakers and headsets"}]
+ try {
+  e := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+  ComCall(3, e, "int", 0, "uint", 1, "ptr*", &all := 0)   ; render, active
+  ComCall(3, all, "uint*", &n := 0)
+  loop n {
+   ComCall(4, all, "uint", A_Index - 1, "ptr*", &dev := 0)
+   ComCall(5, dev, "ptr*", &p := 0)
+   id := StrGet(p, "UTF-16"), DllCall("ole32\CoTaskMemFree", "ptr", p)
+   list.Push({id: id, name: MicName(dev)})
+   ObjRelease(dev)
+  }
+  ObjRelease(all)
+ }
+ return list
+}
 ; Windows default first (with the device's name), then every connected microphone.
 MicList() {
  list := [{id: "", name: "Windows default"}]
@@ -1257,23 +1297,26 @@ MicName(dev) {
 }
 ; Opens a microphone so its level can be read; "" = the Windows default. Windows measures the
 ; level only while something listens, so this starts a capture stream that is never read.
-MicMeterOpen(id) {
+; flow 0: speakers (#36), whose level Windows measures while they play; "" = the default ones.
+MicMeterOpen(id, flow := 1) {
  m := {dev: 0, client: 0, meter: 0, volume: 0}
  try {
   e := ComObject("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
   if id = ""
-   ComCall(4, e, "int", 1, "int", 2, "ptr*", &dev := 0)
+   ComCall(4, e, "int", flow, "int", flow = 1 ? 2 : 0, "ptr*", &dev := 0)
   else
    ComCall(5, e, "wstr", id, "ptr*", &dev := 0)
   m.dev := dev
   iid := Buffer(16)
-  DllCall("ole32\CLSIDFromString", "wstr", "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}", "ptr", iid)
-  ComCall(3, dev, "ptr", iid, "uint", 23, "ptr", 0, "ptr*", &client := 0)
-  m.client := client
-  ComCall(8, client, "ptr*", &fmt := 0)
-  try ComCall(3, client, "int", 0, "uint", 0, "int64", 10000000, "int64", 0, "ptr", fmt, "ptr", 0)
-  DllCall("ole32\CoTaskMemFree", "ptr", fmt)
-  try ComCall(10, client)
+  if flow = 1 {
+   DllCall("ole32\CLSIDFromString", "wstr", "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}", "ptr", iid)
+   ComCall(3, dev, "ptr", iid, "uint", 23, "ptr", 0, "ptr*", &client := 0)
+   m.client := client
+   ComCall(8, client, "ptr*", &fmt := 0)
+   try ComCall(3, client, "int", 0, "uint", 0, "int64", 10000000, "int64", 0, "ptr", fmt, "ptr", 0)
+   DllCall("ole32\CoTaskMemFree", "ptr", fmt)
+   try ComCall(10, client)
+  }
   DllCall("ole32\CLSIDFromString", "wstr", "{C02216F6-8C67-4B5B-9D00-D008E73E0064}", "ptr", iid)
   ComCall(3, dev, "ptr", iid, "uint", 23, "ptr", 0, "ptr*", &meter := 0)
   m.meter := meter
@@ -1290,12 +1333,13 @@ MicMuted(m) {
   try ComCall(15, m.volume, "int*", &muted)
  return muted ? 1 : 0
 }
-; The level bar under the microphone in Settings, and the words beside it.
-ShowLevel(g, peak, muted) {
- g["Level"].Value := muted ? 0 : Round(Min(1, peak) * 100)
- hint := muted ? "Muted in Windows" : "Talk to test it"
- if g["LevelHint"].Text != hint
-  g["LevelHint"].Text := hint
+; A level bar in Settings (Level for the microphone, SpeakerLevel for the speakers; #36), and
+; the words beside it.
+ShowLevel(g, peak, muted, bar := "Level", idle := "Talk to test it") {
+ g[bar].Value := muted ? 0 : Round(Min(1, peak) * 100)
+ hint := muted ? "Muted in Windows" : idle
+ if g[bar "Hint"].Text != hint
+  g[bar "Hint"].Text := hint
 }
 ; Loudest sound just now, 0 to 1.
 MicMeterPeak(m) {
@@ -1320,6 +1364,10 @@ MicMeterClose(m) {
 ; The microphone picked in Settings: {id, name}; id "" = Windows default.
 MicChoice(g) {
  return g.Mics[g["Microphone"].Value]
+}
+; The speakers picked in Settings (#36): {id, name}; id "" = all speakers and headsets.
+SpeakerChoice(g) {
+ return g.Speakers[g["Speakers"].Value]
 }
 ; The speech model picked in Settings (#15).
 ModelChoice(g) {
@@ -1577,10 +1625,21 @@ AnnounceTranscript() {
   TrayTip(name, TxState = "Error" ? "Transcription failed" : "Transcript ready", 0x24)
  }
 }
-; The line under the steps while transcribing. Setup says what it is doing; a model download
-; (download, from the transcriber) says how far it is and the time left, since it can take long (#16).
-TranscribeStatusText(state, detail, minutes, download := "") {
- return (state = "Installing" ? detail "...  " : "") (download != "" ? download "`n" : "") minutes " min so far. Click Hide to keep working."
+; The one line under the bar while transcribing (#37): how far it is and the time left, guessed
+; from the time so far once there is 5 % to go on. A model download (download, from the
+; transcriber) says how far it is, since it can take long (#16): instead of Getting ready, or
+; under the progress when it runs beside it.
+TranscribeLine(state, step, percent, minutes, download := "") {
+ if state = "Installing"
+  return "Getting the transcriber ready. This happens only the first time."
+ if step <= 2
+  return download != "" ? download : "Getting ready..."
+ line := percent "% done"
+ if percent >= 5 && percent < 100 {
+  left := Round(minutes * (100 - percent) / percent)
+  line .= left < 1 ? ", less than a minute left" : ", about " left " min left"
+ }
+ return line (download != "" ? "`n" download : "")
 }
 StopTranscriber() {
  global TxState, TxPid
@@ -1602,7 +1661,9 @@ ShowTranscribeState() {
  v := NoticeView(CompletionKind, tx)
  Completion["Heading"].Text := v.heading
  Completion["Transcribe"].Text := v.primary
- Completion["Again"].Visible := v.again
+ links := NoticeLinks(v.again)
+ if Completion["ShowFile"].Text != links
+  Completion["ShowFile"].Text := links
  status := Completion["TranscribeStatus"], bar := Completion["TranscribeProgress"]
  busy := tx = "busy"
  ; The transcriber has the file open: offer Rename again when it is done (#25). Not while it
@@ -1610,16 +1671,14 @@ ShowTranscribeState() {
  name := NoticeName(RecordingTitle(CompletionWav).name, !busy && tx != "queued")
  if Completion["FileName"].Text != name
   Completion["FileName"].Text := name
- if busy && TxState = "Working"
-  ShowSteps(Completion, TxStep, TxResumed, percent, InStr(TxDetail, "Downloading the speech model") = 1)
- else {
-  loop 4
-   Completion["Step" A_Index].Visible := false
-  SetMarquee(bar, busy)
-  bar.Visible := busy
- }
+ ; The bar moves by itself while getting ready, then shows the percent (#12, #37).
+ SetMarquee(bar, busy && (TxState != "Working" || TxStep <= 2))
+ if busy && TxState = "Working" && TxStep > 2
+  bar.Value := percent
+ bar.Visible := busy
  if busy
-  status.Text := TranscribeStatusText(TxState, TxDetail, (A_TickCount - TxStart)//60000, TxState = "Working" ? TxDownload : "")
+  status.Text := TranscribeLine(TxState, TxStep, percent, (A_TickCount - TxStart)//60000
+   , TxState = "Working" ? TxDownload : "")
  else if tx = "failed"
   status.Text := TxDetail
  else if tx = "queued"
@@ -1703,7 +1762,7 @@ Clock(seconds, withMs) {
 
 ; ---------------------------------------------------------------- Teams calls and Outlook meetings
 ; Every 2 s. A Teams call starts a recording at once, in view on the panel, so a late look at the
-; panel loses nothing (#17). Keep recording or Discard while the call is on; no answer keeps it.
+; panel loses nothing (#17). Discard while the call is on; no answer keeps it.
 DetectCall() {
  global InCall, MeetingTitle, MeetingPeople, State, DetectOn, CalendarOn, PanelWasVisible, Panel
  active := DetectOn && TeamsCallActive()
@@ -1739,39 +1798,36 @@ CallAction(active, state) {
 StartAgain(state, inCall, discard) {
  return inCall && !discard && (state = "Recording" || state = "Starting")
 }
-; The panel while recording. phase is CallPhase; other is the second button (Settings, or the
-; Discard / Keep recording button that takes its place).
+; The panel while recording. phase is CallPhase; other is the second button, Discard, or "" for
+; none (#37: Keep recording did what doing nothing did, and Settings did nothing mid-recording).
 RecordingLines(elapsed, shortcut, phase, title) {
  status := "Recording  " elapsed
  if phase = "Started"
-  return {status: status, hint: "Started for the Teams call", action: "Keep recording", other: "Discard"}
+  return {status: status, hint: "Started for the Teams call", action: "Stop", other: "Discard"}
  if phase = "Ended"
-  return {status: status, hint: "The Teams call ended. Stop to save.", action: "Stop", other: "Keep recording"}
+  return {status: status, hint: "The Teams call ended. Stop to save.", action: "Stop", other: ""}
  if phase = "Again"
-  return {status: status, hint: "Started again: the last part stopped early", action: "Stop", other: "Settings"}
- return {status: status, hint: "Stop: " shortcut, action: "Stop", other: "Settings"}
+  return {status: status, hint: "Started again: the last part stopped early", action: "Stop", other: ""}
+ return {status: status, hint: "Stop: " shortcut, action: "Stop", other: ""}
 }
 SetCallPhase(phase) {
- global CallPhase, Action, NotNow, SettingsButton
+ global CallPhase, Action, NotNow, Panel
  CallPhase := phase
  v := RecordingLines("", "", phase, "")
  Action.Text := v.action
  NotNow.Text := v.other
- NotNow.Visible := v.other != "Settings"
- SettingsButton.Visible := v.other = "Settings"
+ if NotNow.Visible != (v.other != "") {
+  NotNow.Visible := v.other != ""
+  LayoutPanel(Panel)
+ }
 }
 ActionClick(*) {
- global CallPhase
- if CallPhase = "Started"
-  SetCallPhase("")   ; Keep recording
- else Toggle()
+ Toggle()
 }
 NotNowClick(*) {
  global CallPhase, Discarding
- if CallPhase != "Started" {
-  SetCallPhase("")   ; Keep recording after the call ended
+ if CallPhase != "Started"
   return
- }
  AppLog("Discard clicked")
  Discarding := true
  StopRecording()
@@ -1971,7 +2027,7 @@ HelpTopics() {
             words: "start stop record call meeting audio shortcut panel timer microphone speaker headset sound others silent",
             what: "Records your call to a WAV file. Left is what you hear, right is your microphone.",
             steps: [
-                "Press Ctrl + Alt + R, or click Start.",
+                "Press Ctrl + Alt + R, or click Start recording.",
                 "When the timer runs and the bars move, it records.",
                 "Press the shortcut again, or click Stop, to save.",
             ],
@@ -1983,7 +2039,6 @@ HelpTopics() {
                 ["?Panel.Others", "From your speakers"],
                 ["?Panel.Me", "From your microphone"],
                 ["Panel.Action", "Start or stop recording"],
-                ["Panel.Settings", "Open settings"],
             ],
             view: "Panel",
             more: [
@@ -2003,17 +2058,16 @@ HelpTopics() {
             what: "When a Teams call starts, recording starts at once, so you get the whole call. Click Discard if you do not want it.",
             steps: [
                 "Join a Teams call. The panel shows Recording.",
-                "Click Keep recording, or Discard to throw it away.",
-                "If you do nothing, the recording is kept.",
-                "When the call ends, click Stop to save, or Keep recording.",
+                "Click Discard if you do not want it. If you do nothing, it is kept.",
+                "When the call ends, click Stop to save.",
             ],
             keys: [],
             legend: [
                 ["Panel.Status", "Recording and how long"],
                 ["Panel.Hint", "What to do next"],
                 ["?Panel.Name", "Meeting name, with Rename"],
-                ["Panel.Action", "Keep the recording, or Stop to save it"],
-                ["?Panel.NotNow", "Discard the recording, or keep recording after the call ends"],
+                ["Panel.Action", "Stop and save"],
+                ["?Panel.NotNow", "Discard the recording"],
             ],
             view: "Panel",
             more: [
@@ -2027,13 +2081,13 @@ HelpTopics() {
         {
             id: "settings",
             title: "Settings",
-            words: "settings folder shortcut hotkey save location options teams outlook calendar microphone mic headset level start startup windows sign in boot automatic log file repair backend error problem wrong troubleshoot",
+            words: "settings folder shortcut hotkey save location options teams outlook calendar microphone mic speakers speaker output sound source headset level start startup windows sign in boot automatic log file repair backend error problem wrong troubleshoot",
             what: "Choose how the app records and transcribes, and whether it starts with Windows.",
             steps: [
-                "Open Settings from the panel or tray menu.",
+                "Right-click the red dot and choose Settings.",
                 "Type a folder, or click Browse.",
-                "Click the shortcut box and press the new keys.",
-                "Pick your microphone and talk to test it.",
+                "Click the shortcut box, press new keys.",
+                "Pick your speakers and microphone, and test them.",
                 "Click Save.",
             ],
             keys: [],
@@ -2041,14 +2095,17 @@ HelpTopics() {
                 ["Settings.Folder", "Recordings folder"],
                 ["Settings.Browse", "Pick a folder"],
                 ["Settings.Shortcut", "Start and stop keys"],
+                ["Settings.Speakers", "Your speakers"],
+                ["Settings.SpeakerLevel", "Speaker level"],
                 ["Settings.Microphone", "Your microphone"],
                 ["Settings.Level", "Microphone level"],
-                ["Settings.Model", "Fast or accurate"],
+                ["Settings.Model", "Meeting language"],
                 ["Settings.Startup", "Start with Windows"],
                 ["Settings.Detect", "Record Teams calls"],
                 ["?Settings.Calendar", "Name files after Outlook meetings"],
                 ["Settings.Log", "What the app did"],
-                ["Settings.Repair", "When recording will not start"],
+                ["Settings.Repair", "If recording fails"],
+                ["Settings.Restart", "Restart the app"],
                 ["Settings.Save", "Save changes"],
                 ["Settings.Cancel", "Close without saving"],
             ],
@@ -2057,8 +2114,11 @@ HelpTopics() {
                 "Changes apply to the next recording.",
                 "Open log file shows what the app did and when. Older lines move to MeetingRecorder.1.log, .2 and .3.",
                 "Repair audio backend is greyed out while you record.",
+                "Restart the app closes it and starts it again. A running recording is saved first.",
                 "Start with Windows puts a Meeting Recorder shortcut in your Startup folder.",
                 "If your microphone is missing or stops during a call, the Windows default records you instead.",
+                "All speakers and headsets suits most PCs. Pick one if the Others bar stays empty while people talk.",
+                "If the chosen speakers are not connected, all speakers and headsets are recorded instead.",
                 "The Outlook choice shows only when classic Outlook is installed.",
                 "Settings are kept in %LOCALAPPDATA%\MeetingRecorder\settings.ini.",
             ],
@@ -2070,7 +2130,7 @@ HelpTopics() {
             what: "Every saved recording turns into text on this PC. Nothing is uploaded. Lines are marked Others or Me.",
             steps: [
                 "Save a recording. Transcribing starts by itself.",
-                "Click Hide to keep working. The tray icon's ring fills as it goes.",
+                "Close the window to keep working. The tray icon's ring fills as it goes.",
                 "Click Open transcript when it is ready.",
                 "Older recordings are under Recordings in the tray menu.",
             ],
@@ -2078,27 +2138,25 @@ HelpTopics() {
             legend: [
                 ["Saved.Heading", "What is new"],
                 ["Saved.FileName", "The recording, with Rename"],
-                ["?Saved.Step1", "The steps"],
                 ["?Saved.TranscribeProgress", "Progress"],
-                ["?Saved.TranscribeStatus", "Time so far, or the error"],
+                ["?Saved.TranscribeStatus", "How far, the time left, or the error"],
+                ["Saved.ShowFile", "Show in folder, or transcribe again"],
                 ["Saved.Transcribe", "Cancel, transcribe, or open the transcript"],
-                ["Saved.ShowFile", "Show it in Explorer"],
-                ["?Saved.Again", "Make a new transcript"],
-                ["Saved.Hide", "Hide. Transcribing goes on."],
             ],
             view: "Saved",
             more: [
                 "One recording is transcribed at a time. The next one waits and starts by itself.",
                 "Cancel stops the transcript, not the recording. Click Transcribe to make it later.",
                 "If the app closes while transcribing, it goes on where it stopped the next time it starts.",
-                "Fast suits English and takes about 3 times as long as the meeting.",
-                "For other languages, pick Accurate in Settings. It takes about 5 times as long.",
+                "English meetings take about 3 times as long as the meeting to transcribe.",
+                "For meetings in other languages, choose Another language in Settings. They take about 5 times as long.",
                 "The transcript is saved next to the recording, as a .txt file and as an .srt subtitle file.",
                 "Others is what you heard. Me is your microphone. A pause of 2 seconds starts a new paragraph.",
                 "With speakers, your microphone also hears the others. Their echo is left out of Me, but some words can slip through.",
                 "Rename also renames the transcript, but not while it is being transcribed.",
                 "Getting ready takes a few minutes, so the bar moves by itself until there is a percent.",
-                "If transcribing stops, Try again picks up where it stopped. Transcribe again replaces the transcript.",
+                "If transcribing stops, Try again picks up where it stopped.",
+                "Transcribe again, beside Show in folder, makes a new transcript that replaces the old one.",
                 "If the recording is named after an Outlook meeting, its title and invited names help spell names right.",
                 "The first time, the app downloads the transcriber, about 5 GB. PodcastClipper's WhisperX is used if it is on this PC.",
                 "Each speech model downloads the first time it is used. The window shows how much is done.",
@@ -2116,16 +2174,16 @@ HelpTopics() {
             steps: [
                 "Click the red dot to open the panel, or right-click it for the menu.",
                 "Point to Recordings and choose one to see it and its transcript.",
-                "Choose Help to read a topic, or About to see the version.",
+                "Choose Help to read a topic and see the version.",
             ],
             keys: [],
             legend: [],
             more: [
                 "Recordings lists the 8 newest, newest first. Transcript at the right means it has one.",
-                "For an older one, choose Other recording.",
+                "For older ones, choose Open folder at the bottom of Recordings.",
                 "While transcribing, the top line of the menu shows how far it has come. Click it to see the transcript window.",
                 "Help shows a fresh picture of the window, with numbers that match the list beside it.",
-                "Restart closes the app and starts it again. A running recording is saved first.",
+                "Restart the app is in Settings, under If something goes wrong.",
                 "If the red dot is hidden, click the arrow by the clock.",
             ],
         },
@@ -2136,7 +2194,7 @@ HelpTopics() {
             what: "If the app or PC stopped during a recording, the audio is rescued the next time the app starts.",
             steps: [
                 "Start Meeting Recorder.",
-                "Right-click the tray icon and choose Open recordings folder.",
+                "Right-click the tray icon, point to Recordings and choose Open folder.",
                 "Look for files that end in Recovered incomplete.",
             ],
             keys: [],

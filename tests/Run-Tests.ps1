@@ -16,8 +16,8 @@ $functions = 'HelpTopics', 'TeamsCallActive', 'RegQword', 'PickMeeting', 'ComDat
     'TrayStatusText', 'SetTrayStatus', 'HelpShot', 'HelpPage', 'AboutText', 'MakePanel', 'MakeNotice', 'LayoutNotice',
     'MakeSettings', 'MakeHelp', 'MakeAbout', 'PanelLines', 'RecordingTitle', 'FitHeight',
     'SaveMeetingHint', 'MeetingHint', 'BuildRecordingsMenu', 'RecentRecordings', 'RecentLabel',
-    'ShowSteps', 'TranscribeTip', 'TranscribeStatusText','RingBitmap', 'TrayRingIcon', 'StartGdiplus', 'SetMarquee',
-    'MicList', 'MicChoice', 'MicMeterOpen', 'MicMeterPeak', 'MicMeterClose', 'MicName', 'MicMuted', 'ShowLevel', 'ModelChoice',
+    'TranscribeLine', 'NoticeLinks', 'TrayActionText', 'SetTrayAction', 'TrayClick', 'TranscribeTip','RingBitmap', 'TrayRingIcon', 'StartGdiplus', 'SetMarquee',
+    'MicList', 'SpeakerList', 'SpeakerChoice', 'SourceItems', 'MicChoice', 'MicMeterOpen', 'MicMeterPeak', 'MicMeterClose', 'MicName', 'MicMuted', 'ShowLevel', 'ModelChoice',
     'CallAction', 'StartAgain', 'RecordingLines', 'NameLine', 'NoticeName', 'MakeRename', 'RenameRecording', 'CleanTitle', 'SetPanelName', 'SetPanelLevels', 'LayoutPanel', 'DiscardRecording', 'ReplaceNotice', 'WriteLog', 'SetStartWithWindows', 'QueuePlace', 'QueueRemove', 'SaveQueue', 'LoadQueue'
 $code = foreach ($name in $functions) {
     $m = [regex]::Match($app, "(?ms)^$name\([^)\r\n]*\) \{.*?^\}")

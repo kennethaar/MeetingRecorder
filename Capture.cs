@@ -101,9 +101,16 @@ public static class CaptureEngine {
  sealed class Output {
   public MMDevice Device; public WasapiCapture Capture; public AudioFeed Feed; public ISampleProvider Samples; public volatile bool Gone; public bool Logged;
  }
- static List<Output> OpenOutputs(MMDeviceEnumerator devices){
+ // Others (#36): only the speakers chosen in Settings, or every speaker and headset that is on
+ // when none is chosen or the chosen ones are not connected.
+ static List<Output> OpenOutputs(MMDeviceEnumerator devices,string chosen){
   var outs=new List<Output>();
-  foreach(var d in devices.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active)){
+  var active=new List<MMDevice>();
+  foreach(var d in devices.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active))active.Add(d);
+  bool only=!string.IsNullOrEmpty(chosen) && active.Exists(d=>d.ID==chosen);
+  if(!string.IsNullOrEmpty(chosen) && !only)Log("The chosen speakers are not connected, so every speaker is recorded");
+  foreach(var d in active){
+   if(only && d.ID!=chosen){d.Dispose();continue;}
    var o=new Output{Device=d};
    try{
     o.Capture=new Loopback(d);
@@ -173,7 +180,8 @@ public static class CaptureEngine {
   try{byte[] b=System.Text.Encoding.ASCII.GetBytes(string.Format("{0,3} {1,3}",Level(others),Level(me)));f.Position=0;f.Write(b,0,b.Length);f.Flush();}catch{}
  }
  public static void Run(string output,string status,string stop,int parent){Run(output,status,stop,parent,"");}
- public static void Run(string output,string status,string stop,int parent,string micId){
+ public static void Run(string output,string status,string stop,int parent,string micId){Run(output,status,stop,parent,micId,"");}
+ public static void Run(string output,string status,string stop,int parent,string micId,string speakersId){
   stateFile=status; stopping=false; failure="";
   logFile=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(status)),"MeetingRecorder.log");
   Mic mic=null;List<Output> outs=new List<Output>();MMDeviceEnumerator devices=null;
@@ -185,7 +193,7 @@ public static class CaptureEngine {
    if(md==null)throw new Exception("No microphone is on. Turn one on and try again.");
    if(!string.IsNullOrEmpty(micId) && md.ID!=micId)Log("The chosen microphone is not connected, so "+Name(md)+" records you");
    mic=OpenMic(md);
-   outs=OpenOutputs(devices);
+   outs=OpenOutputs(devices,speakersId);
    if(outs.Count==0)throw new Exception("No speaker or headset is on. Turn one on and try again.");
    file=new FileStream(output,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read);Header(file,0);
    mic.Capture.StartRecording();

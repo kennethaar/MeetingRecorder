@@ -12,6 +12,22 @@
   in line. One you cancelled is left alone (#28).
 - Record a meeting: the sound bars say where each side comes from: Others is
   your speakers, Me is your microphone (#33).
+- Settings: pick the speakers that record Others, the same way as the
+  microphone, with a bar to test them. All speakers and headsets stays the
+  default; pick one if the Others bar stays empty while people talk (#36).
+- Tray menu: five items instead of nine. The first says what it will do,
+  Start recording or Stop recording. Help lists every topic and the version.
+  Open folder is at the bottom of Recordings, and Restart the app is in
+  Settings (#37).
+- Record a meeting: the panel has one button, Start recording or Stop. Discard
+  joins it while a Teams call is on; Keep recording is gone, since doing
+  nothing keeps it (#37).
+- Transcribe a recording: one line says how far it is and the time left,
+  instead of four steps. Show in folder and Transcribe again are links, and
+  closing the window hides it (#37).
+- Settings: Meetings are mostly in English or another language, instead of
+  Fast or Accurate. Start with Windows and the Teams choices are under
+  Automatic. The first start no longer opens Settings (#37).
 
 ## 0.16.1 - 2026-12-01
 

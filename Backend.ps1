@@ -1,4 +1,4 @@
-﻿param([ValidateSet('Setup','Record','Recover','Transcriber')][string]$Mode='Setup',[string]$Output,[string]$Status,[string]$Stop,[int]$ParentId,[string]$Microphone='')
+﻿param([ValidateSet('Setup','Record','Recover','Transcriber')][string]$Mode='Setup',[string]$Output,[string]$Status,[string]$Stop,[int]$ParentId,[string]$Microphone='',[string]$Speakers='')
 $ErrorActionPreference='Stop'
 $runtime=Join-Path $env:LOCALAPPDATA 'MeetingRecorder'
 $deps=Join-Path $runtime 'backend-2.2.1'
@@ -8,7 +8,7 @@ $logFile=if($Status){Join-Path (Split-Path ([IO.Path]::GetFullPath($Status))) 'M
 function Write-Log($text) {
  try{$s=[IO.File]::Open($logFile,'Append','Write','ReadWrite,Delete');try{$b=[Text.Encoding]::UTF8.GetBytes((Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff',[Globalization.CultureInfo]::InvariantCulture)+" [backend] $("$text".Trim() -replace '\s*[\r\n]+\s*',' ')`r`n");$s.Write($b,0,$b.Length)}finally{$s.Dispose()}}catch{}
 }
-Write-Log "$Mode$(if($Output){" $Output"})$(if($Microphone){" microphone $Microphone"}) (PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version))"
+Write-Log "$Mode$(if($Output){" $Output"})$(if($Microphone){" microphone $Microphone"})$(if($Speakers){" speakers $Speakers"}) (PowerShell $($PSVersionTable.PSVersion), .NET $([Environment]::Version))"
 function Set-State($state,$detail) {
  Write-Log "${state}: $detail"
  if($Status){$tmp=$Status+'.tmp';[IO.File]::WriteAllText($tmp,"[Capture]`r`nState=$state`r`nDetail=$($detail -replace '[\r\n]',' ')`r`n",[Text.Encoding]::Unicode);if(Test-Path $Status){[IO.File]::Replace($tmp,$Status,[NullString]::Value)}else{[IO.File]::Move($tmp,$Status)}}
@@ -100,5 +100,5 @@ try {
  if(!$facade){throw 'Install or repair .NET Framework 4.8, then retry.'}
  Add-Type -Path (Join-Path $PSScriptRoot 'Capture.cs') -ReferencedAssemblies @($core,$wasapi,$facade,'System.dll','System.Core.dll')
  if($Mode -eq 'Setup'){Set-State 'Ready' 'Backend ready';exit 0}
- [CaptureEngine]::Run($Output,$Status,$Stop,$ParentId,$Microphone)
+ [CaptureEngine]::Run($Output,$Status,$Stop,$ParentId,$Microphone,$Speakers)
 } catch {Write-Log "Stopped at Backend.ps1 line $($_.InvocationInfo.ScriptLineNumber)";Set-State 'Error' $_.Exception.Message;exit 1}

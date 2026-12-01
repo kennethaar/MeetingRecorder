@@ -7,7 +7,7 @@ Record your calls. Get a transcript. Nothing leaves your PC.
 1. Join a Teams call. Recording starts by itself.
    *(Any other app: press **Ctrl+Alt+R**.)*
 2. Hang up, or press **Stop**.
-3. The transcript is written for you. Click **Open** when it is ready.
+3. The transcript is written for you. Click **Open transcript** when it is ready.
 
 That's it.
 
@@ -18,7 +18,9 @@ That's it.
 | **Me** | You | Your microphone |
 | **Others** | Everyone else in the call | Your speakers or headset |
 
-They are recorded apart, so the transcript never mixes them up.
+They are recorded apart, so the transcript never mixes them up. A bar stays
+empty while someone talks? Pick the right speakers or microphone in **Settings**
+(right-click the red dot by the clock).
 
 ## Why
 

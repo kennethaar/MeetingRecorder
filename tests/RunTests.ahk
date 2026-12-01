@@ -25,6 +25,8 @@ Tests := [
     ["The panel shows how loud Others and Me are while recording (#24)", TestPanelLevels],
     ["Settings lets you pick the microphone and shows how loud it is (#14)", TestMicSettings],
     ["Recording uses the chosen microphone, or the Windows default when it is missing (#14)", TestMicRecording],
+    ["Settings lets you pick the speakers for Others, all of them by default (#36)", TestSpeakerSettings],
+    ["Recording uses only the chosen speakers, or all of them when they are missing (#36)", TestChosenSpeakers],
     ["Clock drift or a busy PC never ends a recording (#22)", TestDriftKeepsRecording],
     ["Settings lets you pick the speech model, Fast by default, and Transcribe uses it (#15)", TestModelSettings],
     ["Start with Windows is on by default and keeps a shortcut in the Startup folder (#20)", TestStartWithWindows],
@@ -381,18 +383,112 @@ TestMicSettings() {
     }
 }
 
+; #36: when recording from every speaker picked up the wrong one, there was no way to choose.
+; Settings offers Others · your speakers above Me · your microphone, the same way: all speakers by
+; default, each one by name, a stored one that is not connected kept, and a bar to test it.
+TestSpeakerSettings() {
+    all := "All speakers and headsets"
+    spk := [{id: "", name: all}, {id: "{r1}", name: "Speakers (Realtek)"}, {id: "{r2}", name: "Headset (Jabra)"}]
+    cases := [
+        ; stored id, stored name, what the dropdown shows, the items, what Save keeps
+        ["", "", all, 3, ""],
+        ["{r2}", "Headset (Jabra)", "Headset (Jabra)", 3, "{r2}"],
+        ["{gone}", "Dock speakers", "Dock speakers (not connected)", 4, "{gone}"],
+    ]
+    for c in cases {
+        g := MakeSettings("C:\Rec", "^!r", true, true, false, "", "", "", "", true, false, spk, c[1], c[2])
+        try {
+            Check(g["SpeakersLabel"].Text = "Others " Chr(0xB7) " your speakers" && g["MicrophoneLabel"].Text = "Me " Chr(0xB7) " your microphone"
+                , "Settings labels were '" g["SpeakersLabel"].Text "' and '" g["MicrophoneLabel"].Text "'")
+            g["Speakers"].GetPos(, &sy), g["Microphone"].GetPos(, &my)
+            Check(sy < my, "Others · your speakers must come above Me · your microphone, like on the panel")
+            items := ControlGetItems(g["Speakers"])
+            Check(items.Length = c[4] && items[1] = all && items[-1] = "Headset (Jabra)", "Speakers list for '" c[1] "' was: " Join(items))
+            Check(g["Speakers"].Text = c[3], "Speakers shows '" g["Speakers"].Text "', expected '" c[3] "'")
+            Check(SpeakerChoice(g).id = c[5], "Save would keep '" SpeakerChoice(g).id "', expected '" c[5] "'")
+            if c[1] = "{gone}"
+                Check(SpeakerChoice(g).name = "Dock speakers", "Speakers that are not connected must keep their own name")
+            ShowLevel(g, 0.5, false, "SpeakerLevel", "Play a sound to test it")
+            Check(g["SpeakerLevel"].Value = 50 && g["SpeakerLevelHint"].Text = "Play a sound to test it", "Speaker level 0.5 showed " g["SpeakerLevel"].Value " '" g["SpeakerLevelHint"].Text "'")
+            ShowLevel(g, 0, true, "SpeakerLevel", "Play a sound to test it")
+            Check(g["SpeakerLevelHint"].Text = "Muted in Windows", "Muted speakers must say so, got '" g["SpeakerLevelHint"].Text "'")
+        } finally g.Destroy()
+    }
+    real := SpeakerList()
+    Check(real.Length >= 1 && real[1].id = "" && real[1].name = all, "SpeakerList must start with '" all "'")
+    for m in real {
+        if A_Index > 1
+            Check(InStr(m.id, "{0.0.0.") = 1 && m.name != "", "Not a speaker: '" m.id "' '" m.name "'")
+        meter := MicMeterOpen(m.id, 0)
+        try {
+            peak := MicMeterPeak(meter)
+            Check(peak >= 0 && peak <= 1, m.name ": level must be 0 to 1, got " peak)
+        } finally MicMeterClose(meter)
+    }
+}
+
+; #36: with speakers chosen, Others is recorded from them only: a tone on another speaker stays
+; out. When the chosen speakers are not connected, every speaker is recorded, as before. Needs two
+; output devices; with one it checks only the fallback.
+TestChosenSpeakers() {
+    appData := A_Temp "\MeetingRecorder-tests\appdata"
+    deps := appData "\MeetingRecorder\backend-2.2.1"
+    tmp := A_Temp "\MeetingRecorder-tests\chosen-" A_TickCount
+    DirCreate(tmp)
+    oldAppData := EnvGet("LOCALAPPDATA")
+    pid := 0
+    try {
+        EnvSet("LOCALAPPDATA", appData)
+        RunWait(PowerShell() " -File " Q(Root "\Backend.ps1") " -Mode Setup", , "Hide")
+        list := RunOut(PowerShell() " -File " Q(Root "\tests\Play-Tone.ps1") " -Deps " Q(deps))
+        speakers := []
+        loop parse Trim(list, "`r`n"), "`n", "`r"
+            if RegExMatch(A_LoopField, "^(\S+)`t(.+)$", &m)
+                speakers.Push({id: m[1], name: m[2]})
+        Check(speakers.Length, "No output devices found:`n" list)
+        ; chosen speakers, where the tone plays, whether Others must hear it
+        cases := [["{0.0.0.00000000}.{not-connected}", speakers[1], true]]
+        if speakers.Length >= 2
+            cases.Push([speakers[1].id, speakers[1], true], [speakers[1].id, speakers[2], false])
+        for c in cases {
+            status := tmp "\status" A_Index ".ini", stop := tmp "\stop" A_Index ".signal"
+            wav := tmp "\rec" A_Index ".partial.wav"
+            Run(PowerShell() " -File " Q(Root "\Backend.ps1") " -Mode Record -Output " Q(wav) " -Status " Q(status)
+                . " -Stop " Q(stop) " -ParentId " DllCall("GetCurrentProcessId") " -Speakers " Q(c[1]), , "Hide", &pid)
+            state := WaitState(status, "Recording", 30000)
+            Check(state = "Recording", "Speakers '" c[1] "': recording did not start: " state " " IniRead(status, "Capture", "Detail", ""))
+            RunWait(PowerShell() " -File " Q(Root "\tests\Play-Tone.ps1") " -Deps " Q(deps) " -Device " Q(c[2].id) " -Seconds 2", , "Hide")
+            FileAppend("", stop)
+            state := WaitState(status, "Saved", 15000)
+            Check(state = "Saved", "Speakers '" c[1] "': recording was not saved: " state)
+            peak := ChannelPeak(StrReplace(wav, ".partial.wav", ".wav"), 0)
+            if c[3]
+                Check(peak > 1000, "Others was silent (peak " peak ") with speakers '" c[1] "' while " c[2].name " played a tone")
+            else Check(peak < 300, "Others heard " c[2].name " (peak " peak ") though only '" c[1] "' was chosen")
+        }
+    } finally {
+        EnvSet("LOCALAPPDATA", oldAppData)
+        if pid && ProcessExist(pid)
+            ProcessClose(pid)
+        try DirDelete(tmp, true)
+    }
+}
+
 ; #15: large-v3 was slow and ran out of memory; turbo was twice as fast and missed fewer words.
 ; Fast (turbo) is the default; Accurate (large-v3) stays for meetings in other languages.
 ; #26: Settings said Accurate takes "about twice as long"; on this PC it took 4 to 6 times the
 ; meeting's length, and Fast about 3 times. Each choice says how long it takes, while you pick.
 TestModelSettings() {
-    fast := "Fast - English, about 3 times as long as the meeting", accurate := "Accurate - other languages, about 5 times as long"
+    ; #37: Fast and Accurate made people think about models. They know the language of their
+    ; meetings, so Settings asks that, and still says how long each takes.
+    fast := "English - about 3 times as long as the meeting", accurate := "Another language - about 5 times as long"
     cases := [["", fast, "large-v3-turbo"], ["large-v3-turbo", fast, "large-v3-turbo"], ["large-v3", accurate, "large-v3"]]
     for c in cases {
         g := MakeSettings("C:\Rec", "^!r", true, true, false, "", "", "", c[1])
         try {
             items := ControlGetItems(g["Model"])
-            Check(items.Length = 2 && items[1] = fast && items[2] = accurate, "Transcribe with must offer Fast, then Accurate")
+            Check(items.Length = 2 && items[1] = fast && items[2] = accurate, "Meetings are mostly in must offer English, then Another language: " Join(items))
+            Check(g["ModelLabel"].Text = "Meetings are mostly in", "The language label said '" g["ModelLabel"].Text "'")
             Check(g["Model"].Text = c[2], "Stored '" c[1] "' shows '" g["Model"].Text "', expected '" c[2] "'")
             Check(ModelChoice(g) = c[3], "Save would keep '" ModelChoice(g) "', expected '" c[3] "'")
         } finally g.Destroy()
@@ -413,6 +509,11 @@ TestSettingsTroubleshooting() {
             Check(g["Log"].Type = "Button" && g["Log"].Text = "Open log file" && g["Log"].Enabled, "Open log file must be a button that works")
             Check(g["Repair"].Type = "Button" && g["Repair"].Text = "Repair audio backend", "Repair audio backend must be a button")
             Check(g["Repair"].Enabled = !busy, "Repair must be " (busy ? "greyed out while recording" : "available when not recording"))
+            ; #37: Restart moved here from the tray menu. A running recording is saved first.
+            Check(g["Restart"].Type = "Button" && g["Restart"].Text = "Restart the app", "Restart the app must be a button here")
+            ; #37: what the app does by itself is grouped under one heading.
+            g["Auto"].GetPos(, &autoY), g["Startup"].GetPos(, &startY), g["Detect"].GetPos(, &detectY)
+            Check(g["Auto"].Text = "Automatic" && autoY < startY && startY < detectY, "Start with Windows and Teams must be under Automatic")
             g["Log"].GetPos(, &logY), g["Save"].GetPos(, &saveY), g["Model"].GetPos(, &modelY)
             Check(modelY < logY && logY < saveY, "The two buttons must be at the bottom, above Save")
         } finally g.Destroy()
@@ -565,8 +666,9 @@ TestTeamsDetection() {
 }
 
 ; #17: the offer was easy to miss, and the start of the call was lost. A Teams call now starts a
-; recording at once. While the call is on, the panel asks Keep recording or Discard; no answer
-; keeps it. Discard moves only that file to the Recycle Bin.
+; recording at once. While the call is on, the panel offers Discard; no answer keeps it. Discard
+; moves only that file to the Recycle Bin. #37: one button at a time: Keep recording did what doing
+; nothing did, and Settings does nothing for a recording already running, so both went.
 TestCallRecordsAtOnce() {
     Check(CallAction(true, "Manual only") = "Start", "A Teams call started while ready, but recording did not start")
     for state in ["Recording", "Starting", "Saving", "Installing", "Attention required"]
@@ -578,12 +680,12 @@ TestCallRecordsAtOnce() {
     S(v) => v.status " / " v.hint " / [" v.action "] [" v.other "]"
     ; #25: the meeting name moved to its own line with Rename, so the hint no longer repeats it.
     v := RecordingLines("00:00:12", "Ctrl + Alt + R", "Started", "Weekly sync")
-    Check(S(v) = "Recording  00:00:12 / Started for the Teams call / [Keep recording] [Discard]", "Started for a call: " S(v))
+    Check(S(v) = "Recording  00:00:12 / Started for the Teams call / [Stop] [Discard]", "Started for a call: " S(v))
     v := RecordingLines("00:05:00", "Ctrl + Alt + R", "", "Weekly sync")
-    Check(S(v) = "Recording  00:05:00 / Stop: Ctrl + Alt + R / [Stop] [Settings]", "Kept or manual: " S(v))
+    Check(S(v) = "Recording  00:05:00 / Stop: Ctrl + Alt + R / [Stop] []", "Manual: " S(v))
     ; The call ended without an answer: kept, and Discard is gone.
     v := RecordingLines("01:00:00", "Ctrl + Alt + R", "Ended", "Weekly sync")
-    Check(S(v) = "Recording  01:00:00 / The Teams call ended. Stop to save. / [Stop] [Keep recording]", "Call ended: " S(v))
+    Check(S(v) = "Recording  01:00:00 / The Teams call ended. Stop to save. / [Stop] []", "Call ended: " S(v))
 
     dir := A_Temp "\MeetingRecorder-discard-" A_TickCount
     DirCreate(dir)
@@ -609,7 +711,7 @@ TestCallRestartsAfterEarlyStop() {
         Check(StartAgain(c[1], c[2], c[3]) = c[4], "Stopped early while " c[1] (c[2] ? ", in a call" : ", no call")
             . (c[3] ? ", discarding" : "") ": start again must be " (c[4] ? "yes" : "no"))
     v := RecordingLines("00:00:04", "Ctrl + Alt + R", "Again", "Weekly sync")
-    Check(v.status " / " v.hint " / [" v.action "] [" v.other "]" = "Recording  00:00:04 / Started again: the last part stopped early / [Stop] [Settings]"
+    Check(v.status " / " v.hint " / [" v.action "] [" v.other "]" = "Recording  00:00:04 / Started again: the last part stopped early / [Stop] []"
         , "Started again: " v.status " / " v.hint " / [" v.action "] [" v.other "]")
 }
 
@@ -1078,20 +1180,27 @@ TestNoticeReplaced() {
 
 ; #8: Dismiss looked like it ended the transcription, and the tray showed no way back to it.
 ; While transcribing, a status line at the top of the tray menu says how far it has come.
-; #9: clicking the tray icon did nothing. One click opens the panel, the menu's bold default item.
+; #9: clicking the tray icon did nothing. One click opens the panel.
+; #37: the menu had 9 items and 2 submenus. It keeps 5: what to do now (Start or Stop recording,
+; never both), Recordings, Settings, Help and Exit. Clicking the icon opens the panel without a
+; menu item for it; Help holds the version; Restart moved to Settings.
 TestTrayMenu() {
     m := Menu()
     BuildTrayMenu(m)
-    items := ["Open Meeting Recorder", "", "Start / stop recording", "Recordings", "Open recordings folder", ""
-        , "Settings", "Help", "About Meeting Recorder", "", "Restart", "Exit"]
+    items := ["Start recording", "Recordings", "", "Settings", "Help", "Exit"]
     Check(Join(MenuLabels(m.Handle)) = Join(items), "Tray menu was: " Join(MenuLabels(m.Handle)))
-    Check(DllCall("GetMenuDefaultItem", "Ptr", m.Handle, "UInt", 1, "UInt", 0, "Int") = 0, "Open Meeting Recorder is not the default (click) item")
-    Check(RegExMatch(FileRead(Root "\MeetingRecorder.ahk", "UTF-8"), "m)^A_TrayMenu\.ClickCount := 1\s*$"), "A single click on the tray icon must open the panel")
-    titles := []
-    for topic in HelpTopics()
-        titles.Push(topic.title)
-    help := DllCall("GetSubMenu", "Ptr", m.Handle, "Int", 7, "Ptr")
-    Check(help && Join(MenuLabels(help)) = Join(titles), "Help submenu was: " (help ? Join(MenuLabels(help)) : "(none)"))
+    Check(DllCall("GetSubMenu", "Ptr", m.Handle, "Int", 1, "Ptr"), "Recordings must be a submenu")
+    Check(!DllCall("GetSubMenu", "Ptr", m.Handle, "Int", 4, "Ptr"), "Help must open help, not a submenu")
+    Check(TrayClick(0x202) = "panel", "A click on the tray icon must open the panel")
+    Check(TrayClick(0x205) = "menu" && TrayClick(0x7B) = "menu", "A right-click must bring the menu, with Recordings up to date")
+    Check(TrayClick(0x200) = "", "Moving the mouse over the icon must do nothing")
+    for c in [["Manual only", "Start recording"], ["Starting", "Stop recording"], ["Recording", "Stop recording"]
+        , ["Saving", "Start recording"], ["Attention required", "Start recording"]]
+        Check(TrayActionText(c[1]) = c[2], c[1] ": the menu said " TrayActionText(c[1]) ", expected " c[2])
+    SetTrayAction(m, "Stop recording")
+    Check(MenuLabels(m.Handle)[1] = "Stop recording", "While recording the first item was " MenuLabels(m.Handle)[1])
+    SetTrayAction(m, "Start recording")
+    Check(Join(MenuLabels(m.Handle)) = Join(items), "After recording the menu was: " Join(MenuLabels(m.Handle)))
 
     Check(TrayStatusText("", 0) = "", "Idle must show no status line")
     Check(TrayStatusText("Error", 0) = "", "A failed transcription must show no status line")
@@ -1139,7 +1248,8 @@ TestLogRotation() {
 
 ; #11: only the latest recording could be opened. Tray menu › Recordings lists the 8 newest
 ; saved recordings, newest first, with when, the meeting name and whether it has a transcript,
-; then Other recording... for any older one.
+; then Other recording... for any older one. #37: Open folder took its place, and the tray's own
+; Open recordings folder item.
 TestRecentRecordings() {
     dir := A_Temp "\MeetingRecorder-tests\recent"
     try DirDelete(dir, true)
@@ -1163,7 +1273,7 @@ TestRecentRecordings() {
             , "Yesterday 11:00 - Budget && plan", "Yesterday 11:00 - Budget && plan (2)"
             , FormatTime("20261110", "ddd") " 15:15 - 1-1 Anna"
             , FormatTime("20261002", "d MMM") " 10:00 - Retro", FormatTime("20261001", "d MMM") " 10:00 - Kickoff"
-            , "", "Other recording..."]
+            , "", "Open folder"]
         Check(Join(MenuLabels(sub.Handle)) = Join(expected), "Recordings menu was: " Join(MenuLabels(sub.Handle)))
 
         FileAppend("", dir "\2026-11-13 145900 - Standup - 00000014.wav")
@@ -1172,7 +1282,7 @@ TestRecentRecordings() {
             , "After a new recording, the menu was: " Join(MenuLabels(sub.Handle)))
 
         BuildRecordingsMenu(sub, dir "\missing", now)
-        Check(Join(MenuLabels(sub.Handle)) = Join(["No recordings yet", "", "Other recording..."]), "Empty folder: " Join(MenuLabels(sub.Handle)))
+        Check(Join(MenuLabels(sub.Handle)) = Join(["No recordings yet", "", "Open folder"]), "Empty folder: " Join(MenuLabels(sub.Handle)))
         state := DllCall("GetMenuState", "Ptr", sub.Handle, "UInt", 0, "UInt", 0x400, "UInt")
         Check(state & 0x3, "No recordings yet must be greyed out")
 
@@ -1186,25 +1296,22 @@ TestRecentRecordings() {
 ; steps, ticks off the finished ones and shows the one now in bold, with a moving bar while it
 ; gets ready. The tray icon has a ring that fills (or spins while getting ready).
 TestTranscribeProgress() {
-    names := ["Load the speech model", "Find where people speak", "Write down what others said", "Write down what you said"]
+    ; #37: four ticked steps were more than anyone needs while waiting. One line says how far it is
+    ; and how long is left; the bar moves by itself while it gets ready.
+    for c in [["Installing", 0, 0, 3, "", "Getting the transcriber ready. This happens only the first time."]
+        , ["Working", 1, 0, 3, "", "Getting ready..."]
+        , ["Working", 2, 10, 3, "", "Getting ready..."]
+        , ["Working", 3, 2, 1, "", "2% done"]
+        , ["Working", 3, 40, 10, "", "40% done, about 15 min left"]
+        , ["Working", 4, 95, 20, "", "95% done, about 1 min left"]
+        , ["Working", 4, 99, 20, "", "99% done, less than a minute left"]]
+        Check(TranscribeLine(c[1], c[2], c[3], c[4], c[5]) = c[6], Format("{} step {} at {}%: '{}', expected '{}'", c[1], c[2], c[3], TranscribeLine(c[1], c[2], c[3], c[4], c[5]), c[6]))
     n := MakeNotice("C:\Rec\2026-11-13 095900 - Market Demo MEPS - 1A2B3C4D.wav", "Saved", "")
     try {
-        cases := [[1, false, 0, ["●", "○", "○", "○"], true], [2, false, 10, ["✓", "●", "○", "○"], true]
-            , [3, false, 40, ["✓", "✓", "●", "○"], false], [4, true, 72, ["✓", "✓", "✓", "●"], false]]
-        for c in cases {
-            ShowSteps(n, c[1], c[2], c[3])
-            for name in names {
-                want := c[4][A_Index] " " name (c[2] && A_Index = 3 ? " (saved earlier)" : "")
-                got := n["Step" A_Index]
-                Check(got.Visible && got.Text = want, Format("Step {}: line {} was '{}', not '{}'", c[1], A_Index, got.Text, want))
-                Check((FontWeight(got) >= 600) = (A_Index = c[1]), Format("Step {}: only the step now must be bold, line {} weight {}", c[1], A_Index, FontWeight(got)))
-            }
-            bar := n["TranscribeProgress"]
-            marquee := !!(ControlGetStyle(bar) & 0x8)
-            Check(marquee = c[5], Format("Step {}: the bar must {}move by itself", c[1], c[5] ? "" : "not "))
-            if !c[5]
-                Check(bar.Value = c[3], Format("Step {}: the bar shows {}, not {}%", c[1], bar.Value, c[3]))
-        }
+        Check(!HasControl(n, "Step1") && !HasControl(n, "Hide") && !HasControl(n, "Again"), "The window must not have the steps, Hide or a Transcribe again button")
+        Check(n["ShowFile"].Type = "Link" && n["ShowFile"].Text = NoticeLinks(false), "Show in folder must be a link: '" n["ShowFile"].Text "'")
+        Check(NoticeLinks(false) = '<a id="show">Show in folder</a>', "Links without a transcript: " NoticeLinks(false))
+        Check(NoticeLinks(true) = '<a id="show">Show in folder</a>  ' Chr(0xB7) '  <a id="again">Transcribe again</a>', "Links with a transcript: " NoticeLinks(true))
     } finally
         n.Destroy()
 
@@ -1216,18 +1323,9 @@ TestTranscribeProgress() {
     ; #16: a model download took half an hour unseen. The window says it is downloading, how much
     ; is done, the time left, and that it happens only the first time.
     dl := "Downloading the speech model, only this first time: 0.4 of 1.6 GB, about 12 min left."
-    for c in [["Working", "Downloading the speech model", dl, dl "`n3 min so far. Click Hide to keep working."]
-        , ["Working", "Loading the speech model", "", "3 min so far. Click Hide to keep working."]
-        , ["Installing", "Getting the transcriber ready", "", "Getting the transcriber ready...  3 min so far. Click Hide to keep working."]]
-        Check(TranscribeStatusText(c[1], c[2], 3, c[3]) = c[4], "Window status for '" c[2] "' was: " TranscribeStatusText(c[1], c[2], 3, c[3]))
-    n := MakeNotice("C:\Rec\2026-11-13 095900 - Market Demo MEPS - 1A2B3C4D.wav", "Saved", "")
-    try {
-        ShowSteps(n, 1, false, 0, true)
-        Check(n["Step1"].Text = "● Download the speech model", "While the speech model downloads, step 1 must say Download: " n["Step1"].Text)
-        ShowSteps(n, 1, false, 0)
-        Check(n["Step1"].Text = "● Load the speech model", "Step 1 must say Load when nothing downloads: " n["Step1"].Text)
-    } finally
-        n.Destroy()
+    Check(TranscribeLine("Working", 1, 0, 3, dl) = dl, "While the speech model downloads, the line must say so: " TranscribeLine("Working", 1, 0, 3, dl))
+    Check(TranscribeLine("Working", 3, 40, 10, "Also downloading the word-timing model") = "40% done, about 15 min left`nAlso downloading the word-timing model"
+        , "A background download goes under the progress: " TranscribeLine("Working", 3, 40, 10, "Also downloading the word-timing model"))
 
     ; The ring on the icon, read from its pixels: white where it has filled, grey where it has not.
     s := 32, right := [27, 16], left := [5, 16], bottomRight := [24, 24], topLeft := [8, 8]
@@ -1302,6 +1400,13 @@ TestHelpAndAbout() {
         p.Destroy()
     }
     Check(InStr(AboutText("1.2.3"), "Version 1.2.3"), "About text was:`n" AboutText("1.2.3"))
+    ; #37: Help in the tray menu opens one window: the version, then every topic as a link.
+    a := MakeAbout("1.2.3", Root "\MeetingRecorder.ico")
+    try {
+        for topic in HelpTopics()
+            Check(InStr(a["Topics"].Text, '<a id="' A_Index '">' topic.title '</a>'), "Help does not list " topic.title ": " a["Topics"].Text)
+        Check(a["OK"].Text = "Close", "Help's button said " a["OK"].Text)
+    } finally a.Destroy()
 
     ; Opened as from the tray menu: More shows the detail and Back returns, in the same place.
     global HelpTestView := MakePanel()
@@ -1332,6 +1437,11 @@ TestHelpAndAbout() {
             WinClose(hwnd), Sleep(50)
         HelpTestView.Destroy()
     }
+}
+; True when the window has a control with this v-name.
+HasControl(g, name) {
+    try return !!g[name]
+    return false
 }
 ; Stand-ins for the app's window lookup and log, so HelpPage() can run here.
 HelpView(view) => {g: HelpTestView, temp: false}
@@ -1390,7 +1500,7 @@ TestWindowLayout() {
         v := RecordingLines("00:00:12", "Ctrl + Alt + R", phase, "Weekly planning with the product team and the design group")
         p := MakePanel()
         p["Status"].Text := v.status, p["Hint"].Text := v.hint, p["Action"].Text := v.action
-        p["Settings"].Visible := false, p["NotNow"].Visible := true, p["NotNow"].Text := v.other
+        p["NotNow"].Visible := v.other != "", p["NotNow"].Text := v.other
         SetPanelName(p, true, "Weekly planning with the product team and the design group")
         windows.Push(["Panel, call " phase, p])
     }
@@ -1401,14 +1511,15 @@ TestWindowLayout() {
     windows.Push(["Rename", MakeRename("Weekly planning with the product team and the design group", [{subject: "Budget", allDay: false}])])
     windows.Push(["Recording saved", MakeNotice(wav, "Saved", "")])
     n := MakeNotice(wav, "Incomplete", "The microphone stopped working.")
-    ShowSteps(n, 4, true, 72)
-    n["TranscribeStatus"].Text := "12 min so far. Click Hide to keep working."
-    n["TranscribeStatus"].Visible := true, n["Again"].Visible := true
+    n["TranscribeProgress"].Visible := true, n["TranscribeProgress"].Value := 72
+    n["TranscribeStatus"].Text := TranscribeLine("Working", 4, 72, 12, "")
+    n["TranscribeStatus"].Visible := true, n["ShowFile"].Text := NoticeLinks(true)
     n["Transcribe"].Text := "Open transcript"
     LayoutNotice(n)
     windows.Push(["Recording saved while transcribing", n])
     windows.Push(["Settings", MakeSettings("C:\Users\someone\OneDrive - A Long Company Name\Documents\Meeting Recordings", "^!r", true, true, false)])
     windows.Push(["Settings with Outlook", MakeSettings("C:\Rec", "^!r", true, true, true)])
+    windows.Push(["Settings while recording", MakeSettings("C:\Rec", "^!r", true, true, true, "", "", "", "", true, true)])
     windows.Push(["About", MakeAbout("1.2.3", Root "\MeetingRecorder.ico")])
     ; #29: help about a window shows a picture of it; the fullest versions of each window here.
     views := Map("Panel", p, "Saved", n)
@@ -1537,7 +1648,13 @@ TestPlainWords() {
         Check(!RegExMatch(v.status v.hint, "i)manual only|backend|capture"), state " shows jargon: " v.status " / " v.hint)
     }
     v := PanelLines("Manual only", "Ctrl + Alt + R")
-    Check(v.status = "Ready to record" && v.hint = "Start or stop: Ctrl + Alt + R", "Ready panel says: " v.status " / " v.hint)
+    Check(v.status = "Ready to record" && v.hint = "Or press Ctrl + Alt + R", "Ready panel says: " v.status " / " v.hint)
+    ; #37: the ready panel has one button that says what it does, as wide as the panel.
+    p := MakePanel()
+    try {
+        Check(p["Action"].Text = "Start recording", "The ready panel's button said '" p["Action"].Text "'")
+        Check(!p.HasOwnProp("Settings") && !HasControl(p, "Settings"), "The panel must not have a Settings button; Settings is in the tray menu")
+    } finally p.Destroy()
     stamp := "20261113082847"
     when := FormatTime(stamp, "LongDate") ", " FormatTime(stamp, "HH:mm")
     cases := [
@@ -1578,7 +1695,6 @@ Join(list) {
 }
 ; Stand-ins for the app's menu commands, so BuildTrayMenu() can be built here.
 Toggle(*) => 0
-PickRecording(*) => 0
 OpenRecording(*) => 0
 OpenFolder(*) => 0
 Settings(*) => 0
