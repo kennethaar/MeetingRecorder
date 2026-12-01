@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.1 - 2026-12-01
+
+- Record a meeting: the Others and Me bars follow the sound at once, also in
+  the first seconds of a recording (#24).
+
 ## 0.16.0 - 2026-12-01
 
 - Tray menu: Help now shows a fresh picture of the window it is about, with

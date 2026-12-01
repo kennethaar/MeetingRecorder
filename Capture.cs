@@ -91,15 +91,22 @@ public static class CaptureEngine {
  static ISampleProvider Provider(AudioFeed b){return new WdlResamplingSampleProvider(new Mono(b.ToSampleProvider()),48000);}
  // One active speaker or headset (#13). Others is the mix of all of them, because Teams may play
  // the call on any of them, not only on the Windows default communication device.
+ // What a speaker plays, delivered each time Windows has a new piece (about every 10 ms) instead
+ // of every 50 ms, so the panel's bars keep up (#24). The 100 ms buffer stays, so a busy PC does
+ // not lose audio.
+ sealed class Loopback : WasapiCapture {
+  public Loopback(MMDevice d):base(d,true,100){}
+  protected override AudioClientStreamFlags GetAudioClientStreamFlags(){return AudioClientStreamFlags.Loopback|base.GetAudioClientStreamFlags();}
+ }
  sealed class Output {
-  public MMDevice Device; public WasapiLoopbackCapture Capture; public AudioFeed Feed; public ISampleProvider Samples; public volatile bool Gone; public bool Logged;
+  public MMDevice Device; public WasapiCapture Capture; public AudioFeed Feed; public ISampleProvider Samples; public volatile bool Gone; public bool Logged;
  }
  static List<Output> OpenOutputs(MMDeviceEnumerator devices){
   var outs=new List<Output>();
   foreach(var d in devices.EnumerateAudioEndPoints(DataFlow.Render,DeviceState.Active)){
    var o=new Output{Device=d};
    try{
-    o.Capture=new WasapiLoopbackCapture(d);
+    o.Capture=new Loopback(d);
     var feed=o.Feed=new AudioFeed(o.Capture.WaveFormat);
     o.Capture.DataAvailable+=(s,e)=>feed.Add(e.Buffer,0,e.BytesRecorded);
     // A speaker that drops out (a headset going to sleep) leaves the others recording.
@@ -128,7 +135,7 @@ public static class CaptureEngine {
  static bool Active(MMDevice d){try{return d.State==DeviceState.Active;}catch{return false;}}
  static Mic OpenMic(MMDevice d){
   var m=new Mic{Device=d};
-  m.Capture=new WasapiCapture(d);
+  m.Capture=new WasapiCapture(d,true,100);   // each new piece at once, like Loopback (#24)
   var feed=m.Feed=new AudioFeed(m.Capture.WaveFormat);
   m.Capture.DataAvailable+=(s,e)=>feed.Add(e.Buffer,0,e.BytesRecorded);
   m.Capture.RecordingStopped+=(s,e)=>{if(!stopping)m.Gone=true;};
@@ -217,7 +224,7 @@ public static class CaptureEngine {
     }
     if(outs.TrueForAll(o=>o.Gone))throw new Exception("An audio device disconnected.");
     if(clock.Elapsed.TotalHours>=5){failure="Five-hour draft limit reached. Start a new recording.";break;}
-    if(clock.ElapsedMilliseconds-levelTick>=50){
+    if(clock.ElapsedMilliseconds-levelTick>=25){
      float othersNow=0;foreach(var o in outs)othersNow=Math.Max(othersNow,o.Feed.TakePeak());
      float meNow=mic==null?0:mic.Feed.TakePeak();
      WriteLevels(levels,othersNow,meNow);levelTick=clock.ElapsedMilliseconds;
