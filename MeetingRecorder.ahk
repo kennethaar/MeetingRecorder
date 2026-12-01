@@ -3,7 +3,7 @@
 Persistent
 ; Set before the first window: windows, message boxes and toasts use the tray icon (#8).
 TraySetIcon(A_ScriptDir "\MeetingRecorder.ico")
-AppVersion := "0.15.2"
+AppVersion := "0.16.0"
 AppDir := EnvGet("LOCALAPPDATA") "\MeetingRecorder"
 DirCreate(AppDir)
 ; What the app, Backend.ps1 and the capture engine did, to find out what went wrong (#21).
@@ -45,6 +45,7 @@ StartTick := 0
 Closing := false
 Restarting := false   ; Tray menu › Restart: start again once Closing is done
 Completion := 0
+SettingsHwnd := 0   ; the open Settings window, so help can show a picture of it (#29)
 CompletionWav := ""    ; the recording the Recording saved window is about
 CompletionKind := ""   ; "Saved" or "Incomplete"
 ; Transcription on this PC (#7). TxState: "", "Installing", "Working", "Error".
@@ -805,44 +806,208 @@ SetTrayStatus(m,text) {
  } else m.Rename("1&",text)
  shown[m.Handle] := text
 }
-ShowHelp(topic,*) {
- static g := 0
- if IsObject(g)
-  try g.Destroy()
- g := MakeHelp(topic)
- g["Close"].OnEvent("Click",(*) => g.Hide())
- g.OnEvent("Escape",(*) => g.Hide())
- g.Show()
+; Help for one topic (#8, #29). A topic about a window shows a picture of it, taken now, so it
+; always matches what the user has. More and Back switch pages in the same place.
+ShowHelp(topic,*) => HelpPage(topic,"main",true)
+; Shows one page of help. fresh: a topic just opened, so take a new picture; else the user
+; clicked More or Back, and the page stays where it is.
+HelpPage(topic,page,fresh,*) {
+ static g := 0, shot := 0
+ pos := ""
+ if IsObject(g) {
+  r := Buffer(16,0)
+  DllCall("GetWindowRect","Ptr",g.Hwnd,"Ptr",r)
+  if !fresh
+   pos := "x" NumGet(r,0,"Int") " y" NumGet(r,4,"Int")
+  g.Destroy(), g := 0
+ }
+ if fresh {
+  if shot
+   DllCall("DeleteObject","Ptr",shot.hbm), shot := 0
+  if topic.HasOwnProp("view") {
+   v := HelpView(topic.view)
+   try shot := HelpShot(v.g,topic.legend)
+   catch as e
+    AppLog("Help could not take a picture of " topic.view ": " e.Message)
+   if v.temp
+    v.g.Destroy()
+  }
+ }
+ h := g := MakeHelp(topic,shot,page)
+ h["Close"].OnEvent("Click",(*) => h.Hide())
+ try h["More"].OnEvent("Click",HelpPage.Bind(topic,"more",false))
+ try h["Back"].OnEvent("Click",HelpPage.Bind(topic,"main",false))
+ h.OnEvent("Escape",(*) => h.Hide())
+ h.Show(pos)
 }
-MakeHelp(topic) {
+; The window a help topic is about (#29): the one the user has, or, when it is closed, a copy
+; made for the picture. temp says the copy is to be destroyed after.
+HelpView(view) {
+ global Panel, Completion, Latest, Folder, Shortcut, DetectOn, CalendarOn, Microphone, MicrophoneName, SpeechModel, StartupOn, Child, SettingsHwnd
+ if view = "Panel"
+  return {g: Panel, temp: false}
+ if view = "Saved"
+  return IsObject(Completion) ? {g: Completion, temp: false}
+   : {g: MakeNotice(Latest != "" ? Latest : Folder "\Recording.wav","Saved",""), temp: true}
+ if SettingsHwnd && WinExist(SettingsHwnd) && WinGetMinMax(SettingsHwnd) != -1
+  return {g: GuiFromHwnd(SettingsHwnd), temp: false}
+ return {g: MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child)), temp: true}
+}
+; A picture of window g for help (#29): its inside, shrunk to fit boxW x boxH points, with a
+; numbered blue badge on each legend thing that is on screen. A hidden window is shown off screen
+; for a moment, since Windows draws nothing for a hidden one. Returns the bitmap, its size in
+; points, the badge size, and per legend row the badge centre in pixels, or 0 when not on screen.
+HelpShot(g,legend,boxW := 360,boxH := 420) {
+ wasCritical := A_IsCritical
+ Critical
+ hidden := !DllCall("IsWindowVisible","Ptr",g.Hwnd)
+ if hidden {
+  g.GetPos(&ox,&oy)
+  g.Show("x-32000 y-32000 NoActivate AutoSize")   ; AutoSize: no room for hidden rows
+ }
+ sdc := DllCall("GetDC","Ptr",0,"Ptr")
+ src := DllCall("CreateCompatibleDC","Ptr",sdc,"Ptr")
+ try {
+  rc := Buffer(16,0)
+  DllCall("GetClientRect","Ptr",g.Hwnd,"Ptr",rc)
+  cw := NumGet(rc,8,"Int"), ch := NumGet(rc,12,"Int")
+  sbm := DllCall("CreateCompatibleBitmap","Ptr",sdc,"Int",cw,"Int",ch,"Ptr")
+  old := DllCall("SelectObject","Ptr",src,"Ptr",sbm,"Ptr")
+  ; Inside only, each control drawn now: a window just shown has not painted all of them yet.
+  DllCall("PrintWindow","Ptr",g.Hwnd,"Ptr",src,"UInt",1)
+  boxes := []
+  for l in legend {
+   box := 0
+   try {
+    c := g[RegExReplace(l[1],"^\??\w+\.")]
+    if c.Visible {
+     r := Buffer(16,0)
+     DllCall("GetWindowRect","Ptr",c.Hwnd,"Ptr",r)
+     DllCall("MapWindowPoints","Ptr",0,"Ptr",g.Hwnd,"Ptr",r,"UInt",2)
+     box := {l: NumGet(r,0,"Int"), t: NumGet(r,4,"Int"), b: NumGet(r,12,"Int"), button: c.Type = "Button"}
+    }
+   }
+   boxes.Push(box)
+  }
+ } finally {
+  if hidden {
+   g.Hide()
+   g.Move(ox,oy)
+  }
+  Critical(wasCritical)
+ }
+ dpi := A_ScreenDPI / 96
+ d := Round(18 * dpi)   ; badge size
+ ; A strip on the left holds the badges of things at the window's edge, so no badge hides text.
+ s := Min(1,(boxW * dpi - d) / cw,boxH * dpi / ch)
+ dw := d + Round(cw * s), dh := Round(ch * s)
+ dst := DllCall("CreateCompatibleDC","Ptr",sdc,"Ptr")
+ dbm := DllCall("CreateCompatibleBitmap","Ptr",sdc,"Int",dw,"Int",dh,"Ptr")
+ old2 := DllCall("SelectObject","Ptr",dst,"Ptr",dbm,"Ptr")
+ r := Buffer(16,0), NumPut("Int",dw,r,8), NumPut("Int",dh,r,12)
+ DllCall("FillRect","Ptr",dst,"Ptr",r,"Ptr",DllCall("GetSysColorBrush","Int",15,"Ptr"))
+ DllCall("SetStretchBltMode","Ptr",dst,"Int",4)   ; HALFTONE: small text stays readable
+ DllCall("SetBrushOrgEx","Ptr",dst,"Int",0,"Int",0,"Ptr",0)
+ DllCall("StretchBlt","Ptr",dst,"Int",d,"Int",0,"Int",dw - d,"Int",dh,"Ptr",src,"Int",0,"Int",0,"Int",cw,"Int",ch,"UInt",0xCC0020)
+ DllCall("SelectObject","Ptr",src,"Ptr",old,"Ptr")
+ DllCall("DeleteObject","Ptr",sbm)
+ DllCall("DeleteDC","Ptr",src)
+ ; A grey frame, so the picture stands apart from the help window around it.
+ frame := DllCall("CreateSolidBrush","UInt",0x8A8A8A,"Ptr")
+ DllCall("FrameRect","Ptr",dst,"Ptr",r,"Ptr",frame)
+ DllCall("DeleteObject","Ptr",frame)
+ ; Badges: white numbers on blue (#0063B1, 6:1 contrast), just left of each thing.
+ brush := DllCall("CreateSolidBrush","UInt",0xB16300,"Ptr")
+ pen := DllCall("CreatePen","Int",0,"Int",Max(1,Round(dpi)),"UInt",0xFFFFFF,"Ptr")
+ font := DllCall("CreateFontW","Int",-Round(11 * dpi),"Int",0,"Int",0,"Int",0,"Int",700,"UInt",0,"UInt",0,"UInt",0,"UInt",1,"UInt",0,"UInt",0,"UInt",5,"UInt",0,"Str","Segoe UI","Ptr")
+ ob := DllCall("SelectObject","Ptr",dst,"Ptr",brush,"Ptr")
+ op := DllCall("SelectObject","Ptr",dst,"Ptr",pen,"Ptr")
+ of := DllCall("SelectObject","Ptr",dst,"Ptr",font,"Ptr")
+ DllCall("SetBkMode","Ptr",dst,"Int",1)
+ DllCall("SetTextColor","Ptr",dst,"UInt",0xFFFFFF)
+ spots := []
+ for i, box in boxes {
+  if !box {
+   spots.Push(0)
+   continue
+  }
+  ; A button's badge sits on its top-left corner, clear of its label and of the button beside it.
+  x := d + Round(box.l * s) + (box.button ? d // 2 - 2 : -d // 2 - 1)
+  y := box.button ? Round(box.t * s) + 2 : Round((box.t + box.b) / 2 * s)
+  x := Min(Max(x,d // 2 + 1),dw - d // 2 - 1)
+  y := Min(Max(y,d // 2 + 1),dh - d // 2 - 1)
+  DllCall("Ellipse","Ptr",dst,"Int",x - d // 2,"Int",y - d // 2,"Int",x - d // 2 + d,"Int",y - d // 2 + d)
+  r := Buffer(16,0)
+  NumPut("Int",x - d // 2,"Int",y - d // 2,"Int",x - d // 2 + d,"Int",y - d // 2 + d,r)
+  DllCall("DrawTextW","Ptr",dst,"Str",String(i),"Int",-1,"Ptr",r,"UInt",0x25)   ; centred, one line
+  spots.Push({x: x, y: y})
+ }
+ DllCall("SelectObject","Ptr",dst,"Ptr",ob,"Ptr"), DllCall("SelectObject","Ptr",dst,"Ptr",op,"Ptr")
+ DllCall("SelectObject","Ptr",dst,"Ptr",of,"Ptr"), DllCall("SelectObject","Ptr",dst,"Ptr",old2,"Ptr")
+ for h in [brush,pen,font]
+  DllCall("DeleteObject","Ptr",h)
+ DllCall("DeleteDC","Ptr",dst)
+ DllCall("ReleaseDC","Ptr",0,"Ptr",sdc)
+ return {hbm: dbm, w: Round(dw / dpi), h: Round(dh / dpi), badge: d, spots: spots}
+}
+; Help for one topic (#29). page "main": what it is, then the picture of the window (shot, from
+; HelpShot) beside the numbered list that matches its badges, then the steps and keys. page
+; "more": the detail as short items. Short lines, so it fits a laptop screen.
+MakeHelp(topic,shot := 0,page := "main") {
  g := Gui("-MinimizeBox","Meeting Recorder help")
  g.MarginX := 16, g.MarginY := 14
+ more := topic.HasOwnProp("more") && topic.more.Length
+ colW := shot ? 280 : 480
+ colX := shot ? 16 + shot.w + 16 : 16
+ width := colX - 16 + colW
  g.SetFont("s12 w600","Segoe UI")
- g.AddText("w480",topic.title)
+ g.AddText("w" width,topic.title)
  g.SetFont("s10 w400")
- g.AddText("y+8 w480",HelpText(topic))
- g.AddButton("vClose x406 y+16 w90 Default","Close")
- return g
-}
-; A help topic as plain text: what, numbered steps, keys, then the More fold.
-HelpText(topic) {
- parts := [topic.what]
+ if page = "more" {
+  text := ""
+  for item in topic.more
+   text .= (A_Index > 1 ? "`n" : "") "• " item
+  g.AddText("y+8 w" width,text)
+  g.AddButton("vBack x" (16 + width - 188) " y+16 w90","Back")
+  g.AddButton("vClose x+8 w90 Default","Close")
+  return g
+ }
+ last := g.AddText("y+8 w" width,topic.what)
+ last.GetPos(,&top,,&h)
+ top += h + 12, bottom := top - 12
+ if shot {
+  g.AddPicture("vShot xm y" top " w" shot.w " h" shot.h,"HBITMAP:*" shot.hbm)
+  bottom := top + shot.h
+ }
+ y := top
+ for i, l in topic.legend {
+  on := shot && shot.spots[i]
+  g.SetFont("w700 c" (on ? "0063B1" : "595959"))
+  g.AddText("x" colX " y" y " w20 Right",i)
+  g.SetFont("w400 c" (on ? "Default" : "595959"))
+  last := g.AddText("x+6 yp w" (colW - 26),l[2] (on ? "" : " (not on screen now)"))
+  last.GetPos(,&y,,&h)
+  y += h + 4
+ }
+ g.SetFont("cDefault")
  steps := ""
  for s in topic.steps
   steps .= (A_Index > 1 ? "`n" : "") A_Index ". " s
- if steps != ""
-  parts.Push(steps)
  keys := ""
  for k in topic.keys
   keys .= (A_Index > 1 ? "`n" : "") k[1] ": " k[2]
- if keys != ""
-  parts.Push(keys)
- if topic.HasOwnProp("more") && topic.more != ""
-  parts.Push(topic.more)
- text := ""
- for p in parts
-  text .= (A_Index > 1 ? "`n`n" : "") p
- return text
+ for text in [steps,keys] {
+  if text = ""
+   continue
+  last := g.AddText("x" colX " y" (y = top ? y : y + 8) " w" colW,text)
+  last.GetPos(,&y,,&h)
+  y += h + 4
+ }
+ bottom := Max(bottom,y - 4) + 16
+ if more
+  g.AddButton("vMore x" (16 + width - 188) " y" bottom " w90","More")
+ g.AddButton("vClose x" (16 + width - 90) " y" bottom " w90 Default","Close")
+ return g
 }
 AboutText(version) {
  return "Meeting Recorder`nVersion " version "`n`nRecords your calls and turns them into text, all on this PC."
@@ -914,15 +1079,14 @@ WriteLog(path, text, maxBytes := 1048576, keep := 3, source := "app") {
  }
 }
 Settings(*) {
- global Folder, Config, Shortcut, DetectOn, CalendarOn, Child
- static open := 0
- if open && WinExist(open) {   ; one Settings window at a time
-  WinActivate(open)
+ global Folder, Config, Shortcut, DetectOn, CalendarOn, Child, SettingsHwnd
+ if SettingsHwnd && WinExist(SettingsHwnd) {   ; one Settings window at a time
+  WinActivate(SettingsHwnd)
   return
  }
  ; Only offered when classic Outlook is installed; new Outlook has no local calendar access.
  g := MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child))
- open := g.Hwnd
+ SettingsHwnd := g.Hwnd
  f := g["Folder"], h := g["Shortcut"], d := g["Detect"], st := g["Startup"]
  c := 0
  try c := g["Calendar"]
@@ -1681,7 +1845,7 @@ MakeRename(current, meetings) {
 ; - legend: [selector, text] in reading order; selector is View.ControlName (the control's v-name);
 ;   a leading ? marks something that is not always on screen
 ; - view: the window the topic is about (Panel, Settings, Saved); only for screen-specific topics
-; - more: detail shown below the More fold
+; - more: detail behind the More button, as a list of short items (at most 25 words each; #29)
 ; CHANGELOG.md items must start with one of these titles.
 ; Keep the closing brace of HelpTopics() as the first "}" at the start of a line in this function.
 
@@ -1708,7 +1872,15 @@ HelpTopics() {
                 ["Panel.Settings", "Open settings"],
             ],
             view: "Panel",
-            more: "What you hear comes from every speaker and headset. The Others bar moves when the call makes sound, the Me bar when your microphone hears you. If one stays empty while someone talks, that side is not recorded: check the speaker or microphone in Windows, and the microphone in Settings. Rename lets you type a name, or pick one of today's meetings from Outlook. The file gets the name when it is saved. Muting yourself in the call may not mute this recording. Other people are not told that you record. Follow the recording rules where you work. A recording stops by itself after five hours.",
+            more: [
+                "What you hear comes from every speaker and headset.",
+                "The Others bar moves when the call makes sound. The Me bar moves when your microphone hears you.",
+                "If a bar stays empty while someone talks, that side is not recorded. Check the speaker or microphone in Windows and in Settings.",
+                "Rename: type a name, or pick one of today's meetings from Outlook. The file gets the name when it is saved.",
+                "Muting yourself in the call may not mute this recording.",
+                "Others are not told that you record. Follow the recording rules where you work.",
+                "A recording stops by itself after five hours.",
+            ],
         },
         {
             id: "teams",
@@ -1730,7 +1902,13 @@ HelpTopics() {
                 ["?Panel.NotNow", "Discard the recording, or keep recording after the call ends"],
             ],
             view: "Panel",
-            more: "Discard moves the file to the Recycle Bin. If a recording stops early during a call, a new one starts at once. A call is found when Teams uses your microphone. If classic Outlook is open, the file is named after the meeting that is on now. The app never starts Outlook. You can turn both off in Settings.",
+            more: [
+                "Discard moves the file to the Recycle Bin.",
+                "If a recording stops early during a call, a new one starts at once.",
+                "A call is found when Teams uses your microphone.",
+                "If classic Outlook is open, the file is named after the meeting on now. The app never starts Outlook.",
+                "You can turn both off in Settings.",
+            ],
         },
         {
             id: "settings",
@@ -1761,7 +1939,15 @@ HelpTopics() {
                 ["Settings.Cancel", "Close without saving"],
             ],
             view: "Settings",
-            more: "Changes apply to the next recording. Open log file shows what the app did and when, to find out what went wrong. Older lines move to MeetingRecorder.1.log, .2 and .3 next to it. Repair audio backend is greyed out while you record. Start with Windows is on unless you turn it off. It puts a Meeting Recorder shortcut in your Startup folder. If your microphone is not connected when you record, or stops during a call, the Windows default records you instead. The Outlook choice is shown only when classic Outlook is installed. Settings are kept in %LOCALAPPDATA%\MeetingRecorder\settings.ini.",
+            more: [
+                "Changes apply to the next recording.",
+                "Open log file shows what the app did and when. Older lines move to MeetingRecorder.1.log, .2 and .3.",
+                "Repair audio backend is greyed out while you record.",
+                "Start with Windows puts a Meeting Recorder shortcut in your Startup folder.",
+                "If your microphone is missing or stops during a call, the Windows default records you instead.",
+                "The Outlook choice shows only when classic Outlook is installed.",
+                "Settings are kept in %LOCALAPPDATA%\MeetingRecorder\settings.ini.",
+            ],
         },
         {
             id: "transcribe",
@@ -1787,7 +1973,23 @@ HelpTopics() {
                 ["Saved.Hide", "Hide. Transcribing goes on."],
             ],
             view: "Saved",
-            more: "Rename also renames the transcript. It is not there while the recording is being transcribed. Others is what you heard. Me is your microphone. If your microphone also heard others from your speakers, that echo is left out of Me. Getting ready takes a few minutes, so the bar moves by itself until there is a percent. If transcribing stops, Try again picks up where it stopped: a finished part is kept. Transcribe again replaces the transcript you have. To get this window back, choose the recording under Recordings in the tray menu. The transcript is saved next to the recording, as a .txt file and as an .srt subtitle file for a media player. A pause of 2 seconds starts a new paragraph with its own time. If the recording is named after an Outlook meeting, its title and the names of the people invited help spell names right. They are kept in %LOCALAPPDATA%\MeetingRecorder\meetings.ini. The first time, the app downloads the transcriber, about 5 GB. If PodcastClipper's WhisperX is on this PC, that one is used. Each speech model is downloaded the first time it is used; the window shows how much is done and the time left. A meeting in a new language also needs a word-timing model. It downloads in the background while the transcript is made, so until it is there, the times are less exact. Each try is written down in %LOCALAPPDATA%\MeetingRecorder\transcribe.ini.log. Fast suits English and takes about 3 times as long as the meeting. For a meeting in another language, pick Accurate under Transcribe with in Settings; it takes about 5 times as long. If the PC runs low on memory, it slows down instead of stopping. With speakers instead of a headset, your microphone also hears the others, so some of their words can show up as Me.",
+            more: [
+                "Fast suits English and takes about 3 times as long as the meeting.",
+                "For other languages, pick Accurate in Settings. It takes about 5 times as long.",
+                "The transcript is saved next to the recording, as a .txt file and as an .srt subtitle file.",
+                "Others is what you heard. Me is your microphone. A pause of 2 seconds starts a new paragraph.",
+                "With speakers, your microphone also hears the others. Their echo is left out of Me, but some words can slip through.",
+                "Rename also renames the transcript, but not while it is being transcribed.",
+                "Getting ready takes a few minutes, so the bar moves by itself until there is a percent.",
+                "If transcribing stops, Try again picks up where it stopped. Transcribe again replaces the transcript.",
+                "If the recording is named after an Outlook meeting, its title and invited names help spell names right.",
+                "The first time, the app downloads the transcriber, about 5 GB. PodcastClipper's WhisperX is used if it is on this PC.",
+                "Each speech model downloads the first time it is used. The window shows how much is done.",
+                "A new language also needs a word-timing model. Until it has downloaded, the times are less exact.",
+                "If the PC runs low on memory, it slows down instead of stopping.",
+                "To get this window back, choose the recording under Recordings in the tray menu.",
+                "Each try is written in %LOCALAPPDATA%\MeetingRecorder\transcribe.ini.log.",
+            ],
         },
         {
             id: "tray",
@@ -1801,7 +2003,14 @@ HelpTopics() {
             ],
             keys: [],
             legend: [],
-            more: "Recordings lists the 8 newest recordings, newest first. Transcript at the right means it has one. For an older one, choose Other recording. While a recording is transcribed, the top line of the menu shows how far it has come. Click it to see the transcript window. Restart closes the app and starts it again. A recording that is running is saved first. If the red dot is hidden, click the arrow by the clock.",
+            more: [
+                "Recordings lists the 8 newest, newest first. Transcript at the right means it has one.",
+                "For an older one, choose Other recording.",
+                "While transcribing, the top line of the menu shows how far it has come. Click it to see the transcript window.",
+                "Help shows a fresh picture of the window, with numbers that match the list beside it.",
+                "Restart closes the app and starts it again. A running recording is saved first.",
+                "If the red dot is hidden, click the arrow by the clock.",
+            ],
         },
         {
             id: "recovery",
@@ -1815,7 +2024,10 @@ HelpTopics() {
             ],
             keys: [],
             legend: [],
-            more: "Only the current recording folder is checked. If a file cannot be repaired, the original stays as it is. Nothing is ever deleted.",
+            more: [
+                "Only the current recording folder is checked.",
+                "If a file cannot be repaired, the original stays as it is. Nothing is ever deleted.",
+            ],
         },
         {
             id: "backend",
@@ -1829,7 +2041,10 @@ HelpTopics() {
             ],
             keys: [],
             legend: [],
-            more: "The library is NAudio 2.2.1 from NuGet. Its checksum is checked after download. To download it again, close the app, delete %LOCALAPPDATA%\MeetingRecorder\backend-2.2.1 and start the app.",
+            more: [
+                "The library is NAudio 2.2.1 from NuGet. Its checksum is checked after download.",
+                "To download it again, close the app, delete %LOCALAPPDATA%\MeetingRecorder\backend-2.2.1 and start the app.",
+            ],
         },
     ]
 }

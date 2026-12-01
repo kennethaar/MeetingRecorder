@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.0 - 2026-12-01
+
+- Tray menu: Help now shows a fresh picture of the window it is about, with
+  numbers that match a short list beside it. Detail is under More as short
+  items, so help fits a laptop screen (#29).
+
 ## 0.15.2 - 2026-11-30
 
 - Settings: Open log file and Repair audio backend are now in Settings, under

@@ -13,7 +13,7 @@ $app = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\MeetingRecorder.ahk')
 $functions = 'HelpTopics', 'TeamsCallActive', 'RegQword', 'PickMeeting', 'ComDateToStamp', 'RecordingName', 'NoticeBox',
     'TranscriptText', 'SubtitleText', 'Clock', 'SortSegments', 'TranscriptPath', 'FindTranscriber',
     'TranscribeCommand', 'ReadSegments', 'WriteTranscript', 'NoticeView', 'RecordingKind', 'BuildTrayMenu',
-    'TrayStatusText', 'SetTrayStatus', 'HelpText', 'AboutText', 'MakePanel', 'MakeNotice', 'LayoutNotice',
+    'TrayStatusText', 'SetTrayStatus', 'HelpShot', 'HelpPage', 'AboutText', 'MakePanel', 'MakeNotice', 'LayoutNotice',
     'MakeSettings', 'MakeHelp', 'MakeAbout', 'PanelLines', 'RecordingTitle', 'FitHeight',
     'SaveMeetingHint', 'MeetingHint', 'BuildRecordingsMenu', 'RecentRecordings', 'RecentLabel',
     'ShowSteps', 'TranscribeTip', 'TranscribeStatusText','RingBitmap', 'TrayRingIcon', 'StartGdiplus', 'SetMarquee',

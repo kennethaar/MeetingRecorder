@@ -190,8 +190,9 @@ failing test alone instead.
 ## Help
 
 Help lives in the app as topics in `MeetingRecorder.ahk` (`HelpTopics()`; the More fold
-is the `more` field). There are no
-screenshots: help explains the live screen itself.
+is the `more` field, a list of short items of at most 25 words). Pictures in help are
+taken live from the app when help opens (`HelpShot()`), with numbered badges that match
+the `legend`; they are never stored.
 
 Each topic has an id, a `title`, everyday search `words`, and these fields:
 

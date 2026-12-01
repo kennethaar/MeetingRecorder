@@ -49,7 +49,7 @@ Tests := [
     ["A new Recording saved window while transcribing shows no errors (#18)", TestNoticeReplaced],
     ["Tray menu shows transcribing, recordings, Help and About (#8)", TestTrayMenu],
     ["Tray menu › Recordings lists the newest recordings to open (#11)", TestRecentRecordings],
-    ["Help and About windows show the topic and the version (#8)", TestHelpAndAbout],
+    ["Help shows short lines, a numbered picture of the window and a More fold; About shows the version (#8, #29)", TestHelpAndAbout],
     ["App icon is used on the tray, windows and toasts (#8)", TestAppIcon],
     ["Every window is laid out cleanly: no clipped text, gaps or stray buttons (#9)", TestWindowLayout],
     ["Panel and Recording saved window speak plainly (#9)", TestPlainWords],
@@ -143,6 +143,12 @@ TestHelpLimits() {
         for l in topic.legend
             words += WordCount(l[2])
         Check(words < 90, topic.id ": " words " words before More, must be under 90")
+        ; #29: the detail below More is a list of short items, not a long paragraph.
+        if topic.HasOwnProp("more") {
+            Check(topic.more is Array, topic.id ": more must be a list of short items (#29)")
+            for item in topic.more
+                Check(WordCount(item) <= 25, topic.id ": a More item has " WordCount(item) " words, max 25 (#29): " item)
+        }
     }
 }
 
@@ -1218,13 +1224,93 @@ FontWeight(c) {
 }
 
 ; #8: Help opens a topic from the tray menu; About says which version this is.
+; #29: help is short lines, not paragraphs: what it is, the steps and keys, and the detail behind
+; More as short items. A topic about a window shows a fresh picture of that window, with a
+; numbered badge on each thing in the list beside it. Things not on screen just now say so.
 TestHelpAndAbout() {
-    topic := {title: "Demo", what: "What it is.", steps: ["Do this.", "Then that."], keys: [["Ctrl + Alt + R", "Start or stop."]], legend: [], more: "Extra detail."}
-    expected := "What it is.`n`n1. Do this.`n2. Then that.`n`nCtrl + Alt + R: Start or stop.`n`nExtra detail."
-    Check(HelpText(topic) = expected, "Help text was:`n" HelpText(topic))
+    topic := {title: "Demo", what: "What it is.", steps: ["Do this.", "Then that."], keys: [["Ctrl + Alt + R", "Start or stop."]], legend: [], more: ["Extra detail.", "More detail."]}
+    seen := ShownTexts(g := MakeHelp(topic)), g.Destroy()
+    Check(seen = "Demo|What it is.|1. Do this.`n2. Then that.|Ctrl + Alt + R: Start or stop.|More|Close", "Help showed: " seen)
+    seen := ShownTexts(g := MakeHelp(topic, 0, "more")), g.Destroy()
+    Check(seen = "Demo|• Extra detail.`n• More detail.|Back|Close", "Help › More showed: " seen)
     bare := {title: "Bare", what: "Only this.", steps: [], keys: [], legend: []}
-    Check(HelpText(bare) = "Only this.", "Help text without steps was:`n" HelpText(bare))
+    seen := ShownTexts(g := MakeHelp(bare)), g.Destroy()
+    Check(seen = "Bare|Only this.|Close", "Help without steps or More showed: " seen)
+
+    legend := [["Panel.Status", "Status"], ["?Panel.Name", "The name"], ["Panel.Action", "Start or stop"]]
+    p := MakePanel()   ; hidden, like the panel when the user closed it
+    shot := HelpShot(p, legend)
+    try {
+        Check(!DllCall("IsWindowVisible", "Ptr", p.Hwnd), "Taking the picture left the hidden panel on screen")
+        Check(shot.spots[1] && !shot.spots[2] && shot.spots[3], "Badges must be on Status and Action only, not on the hidden name")
+        Check(BitmapPixel(shot.hbm, 1, 1) != 0, "The picture of the hidden panel is black")
+        r := shot.badge // 2
+        for i in [1, 3]
+            Check(BitmapPixel(shot.hbm, shot.spots[i].x - r * 0.6, shot.spots[i].y) = 0xB16300, "No blue badge " i " on the picture")
+        h := MakeHelp({title: "Panel help", what: "The panel.", steps: [], keys: [], legend: legend, view: "Panel"}, shot)
+        seen := ShownTexts(h)
+        pic := 0
+        for c in h
+            if c.Type = "Pic"
+                pic := c
+        h.Destroy()
+        Check(pic, "Help about the panel shows no picture")
+        Check(seen = "Panel help|The panel.|1|Status|2|The name (not on screen now)|3|Start or stop|Close", "Help about the panel showed: " seen)
+    } finally {
+        DllCall("DeleteObject", "Ptr", shot.hbm)
+        p.Destroy()
+    }
     Check(InStr(AboutText("1.2.3"), "Version 1.2.3"), "About text was:`n" AboutText("1.2.3"))
+
+    ; Opened as from the tray menu: More shows the detail and Back returns, in the same place.
+    global HelpTestView := MakePanel()
+    topic := HelpTopics()[1]
+    try {
+        HelpPage(topic, "main", true)
+        pages := []
+        loop 3 {
+            hwnd := WinExist("Meeting Recorder help ahk_pid " ProcessExist())
+            Check(hwnd, "No help window after " (A_Index = 1 ? "opening help" : "a click"))
+            h := GuiFromHwnd(hwnd)
+            WinGetPos(&x, &y, , , hwnd)
+            pic := false
+            for c in h
+                pic := pic || c.Type = "Pic"
+            pages.Push({texts: ShownTexts(h), x: x, y: y, pic: pic})
+            if A_Index < 3 {
+                ControlClick(h[A_Index = 1 ? "More" : "Back"])
+                Sleep(100)
+            }
+        }
+        Check(pages[1].pic && InStr(pages[1].texts, "|More|Close"), "Help opened without its picture or More: " pages[1].texts)
+        Check(InStr(pages[2].texts, "• " topic.more[1]) && InStr(pages[2].texts, "|Back|Close"), "More showed: " pages[2].texts)
+        Check(pages[3].texts = pages[1].texts, "Back showed: " pages[3].texts)
+        Check(pages[2].x = pages[1].x && pages[2].y = pages[1].y && pages[3].y = pages[1].y, "Help moved when switching pages")
+    } finally {
+        while hwnd := WinExist("Meeting Recorder help ahk_pid " ProcessExist())
+            WinClose(hwnd), Sleep(50)
+        HelpTestView.Destroy()
+    }
+}
+; Stand-ins for the app's window lookup and log, so HelpPage() can run here.
+HelpView(view) => {g: HelpTestView, temp: false}
+AppLog(text) => 0
+; The text of each control the user can see, in order, joined by |.
+ShownTexts(g) {
+    texts := []
+    for c in g
+        if c.Visible && c.Type != "Pic" && c.Text != ""
+            texts.Push(c.Text)
+    return Join(texts)
+}
+; The colour (0xBBGGRR) of one pixel of a bitmap.
+BitmapPixel(hbm, x, y) {
+    dc := DllCall("CreateCompatibleDC", "Ptr", 0, "Ptr")
+    old := DllCall("SelectObject", "Ptr", dc, "Ptr", hbm, "Ptr")
+    c := DllCall("GetPixel", "Ptr", dc, "Int", Round(x), "Int", Round(y), "UInt")
+    DllCall("SelectObject", "Ptr", dc, "Ptr", old)
+    DllCall("DeleteDC", "Ptr", dc)
+    return c
 }
 
 ; #8: the app has its own icon. It is set before the first window, so windows and message boxes
@@ -1283,8 +1369,20 @@ TestWindowLayout() {
     windows.Push(["Settings", MakeSettings("C:\Users\someone\OneDrive - A Long Company Name\Documents\Meeting Recordings", "^!r", true, true, false)])
     windows.Push(["Settings with Outlook", MakeSettings("C:\Rec", "^!r", true, true, true)])
     windows.Push(["About", MakeAbout("1.2.3", Root "\MeetingRecorder.ico")])
-    for topic in HelpTopics()
-        windows.Push(["Help: " topic.title, MakeHelp(topic)])
+    ; #29: help about a window shows a picture of it; the fullest versions of each window here.
+    views := Map("Panel", p, "Saved", n)
+    for w in windows
+        if w[1] = "Settings with Outlook"
+            views["Settings"] := w[2]
+    shots := []
+    for topic in HelpTopics() {
+        shot := topic.HasOwnProp("view") ? HelpShot(views[topic.view], topic.legend) : 0
+        if shot
+            shots.Push(shot)
+        windows.Push(["Help: " topic.title, MakeHelp(topic, shot)])
+        if topic.HasOwnProp("more")
+            windows.Push(["Help: " topic.title " › More", MakeHelp(topic, shot, "more")])
+    }
     try {
         problems := ""
         for w in windows {
@@ -1301,6 +1399,8 @@ TestWindowLayout() {
     } finally {
         for w in windows
             w[2].Destroy()
+        for shot in shots
+            DllCall("DeleteObject", "Ptr", shot.hbm)
     }
 }
 
@@ -1308,6 +1408,13 @@ TestWindowLayout() {
 ; further than 20 px from the next, no text cut off, and the buttons at the bottom right.
 CheckLayout(name, g) {
     g.Show("Hide AutoSize")
+    ; #29: help for Transcribe a recording ran off the bottom of a laptop screen, hiding Close.
+    ; Every window must fit 1920 x 1080 at 150 %: 1280 x 720 points, less the taskbar.
+    rect := Buffer(16, 0)
+    DllCall("GetWindowRect", "Ptr", g.Hwnd, "Ptr", rect)
+    ow := (NumGet(rect, 8, "Int") - NumGet(rect, 0, "Int")) * 96 // A_ScreenDPI
+    oh := (NumGet(rect, 12, "Int") - NumGet(rect, 4, "Int")) * 96 // A_ScreenDPI
+    Check(ow <= 1280 && oh <= 670, Format("{}: the window is {} x {} points, more than a 1080p screen at 150 % shows (1280 x 670)", name, ow, oh))
     g.GetClientPos(, , &cw, &ch)
     boxes := []
     for c in g {
