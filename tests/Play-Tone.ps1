@@ -24,6 +24,8 @@ try {
     $out.Init((New-Object NAudio.Wave.SampleProviders.SampleToWaveProvider($tone)))
     $out.Play()
     Start-Sleep -Milliseconds ([int]($Seconds * 1000))
-    $out.Stop()
+    # Said before Stop: a Bluetooth headset's hands-free endpoint can hang or fail in Stop, and
+    # the test then never learnt the tone had ended.
     if ($Ended) { [IO.File]::WriteAllText($Ended, [string][uint32][Environment]::TickCount) }
+    $out.Stop()
 } finally { $out.Dispose(); $d.Dispose(); $devices.Dispose() }

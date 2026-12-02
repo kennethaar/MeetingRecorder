@@ -1257,11 +1257,12 @@ MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micNam
  f := g.AddEdit("vFolder y+4 w340 r1 -Wrap",folder)
  f.GetPos(,,,&h)
  g.AddButton("vBrowse x+8 yp w92 h" h,"Browse...")
- g.AddText("xm y+14 w440","Shortcut to start and stop")
- g.AddHotkey("vShortcut y+4 w200",shortcut)
+ ; Short choices sit beside their label, so the window fits a 1080p screen at 150 % (#9, #39).
+ g.AddText("xm y+14 w200 h26 0x200","Shortcut to start and stop")
+ g.AddHotkey("vShortcut x+8 yp w232",shortcut)
  ; Who is recorded (#39). With Only me the speakers are not used, so they are greyed out.
- g.AddText("vRecordLabel xm y+14 w440","Record")
- g.AddDropDownList("vRecord y+4 w440 Choose" (onlyMe ? 2 : 1),["Me and the others","Only me"])
+ g.AddText("vRecordLabel xm y+10 w200 h26 0x200","Record")
+ g.AddDropDownList("vRecord x+8 yp+1 w232 Choose" (onlyMe ? 2 : 1),["Me and the others","Only me"])
  g["Record"].OnEvent("Change",(ctrl,*) => ctrl.Gui["Speakers"].Enabled := ctrl.Value = 1)
  ; Others above Me, named like the bars on the panel (#33, #36).
  g.AddText("vSpeakersLabel xm y+12 w440","Others " Chr(0xB7) " your speakers")
