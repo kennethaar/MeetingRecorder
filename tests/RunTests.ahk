@@ -38,6 +38,7 @@ Tests := [
     ["Teams call is found from microphone use (#5)", TestTeamsDetection],
     ["A Teams call is recorded at once: Keep or Discard, and kept if you never answer (#17)", TestCallRecordsAtOnce],
     ["A recording that stops early during a Teams call starts again at once (#22)", TestCallRestartsAfterEarlyStop],
+    ["Half an hour before the time limit the panel offers Keep going; past one file it goes on in a new part (#40)", TestTimeLimit],
     ["Rename a recording while recording or after, by typing or picking a meeting (#25)", TestRename],
     ["Recording is named after the meeting running now (#5)", TestMeetingName],
     ["Outlook dates are read in any locale (#5)", TestComDate],
@@ -827,6 +828,25 @@ TestCallRestartsAfterEarlyStop() {
         , "Started again: " v.status " / " v.hint " / [" v.action "] [" v.other "]")
 }
 
+; #40: a long session stopped by itself with no warning, and its end was lost. Half an hour before
+; the limit (4 hours, then 8, ...) the panel asks Keep going?; no answer stops it at the limit. A
+; file holds 5 hours, so a session kept going past that carries on in a new part at once, but not
+; when the user stopped it or the session reached its limit.
+TestTimeLimit() {
+    for c in [[0, 240, false, ""], [209, 240, false, ""], [210, 240, false, "warn"], [215, 240, true, ""]
+        , [240, 240, true, "stop"], [240, 240, false, "stop"], [450, 480, false, "warn"], [300, 480, true, ""]]
+        Check(LimitStep(c[1], c[2], c[3]) = c[4], Format("{} min of {}, warned {}: '{}', expected '{}'", c[1], c[2], c[3], LimitStep(c[1], c[2], c[3]), c[4]))
+    Check(LimitText(240) = "Stops at 4:00. Keep going?" && LimitText(480) = "Stops at 8:00. Keep going?", "Warning was: " LimitText(240) " / " LimitText(480))
+    S(v) => v.status " / " v.hint " / [" v.action "] [" v.other "]"
+    v := RecordingLines("03:30:00", "Ctrl + Alt + R", "Limit", "Weekly sync", 240)
+    Check(S(v) = "Recording  03:30:00 / Stops at 4:00. Keep going? / [Stop] [Keep going]", "Near the limit: " S(v))
+    v := RecordingLines("05:00:02", "Ctrl + Alt + R", "Next", "Weekly sync", 480)
+    Check(S(v) = "Recording  05:00:02 / Goes on in a new part: a file holds 5 hours / [Stop] []", "New part: " S(v))
+    for c in [["Saved", "Recording", 300, 480, true], ["Saved", "Saving", 300, 480, false]
+        , ["Saved", "Recording", 240, 240, false], ["Incomplete", "Recording", 300, 480, false]]
+        Check(NextPart(c[1], c[2], c[3], c[4]) = c[5], Format("{} after {} at {} of {} min: new part must be {}", c[1], c[2], c[3], c[4], c[5] ? "yes" : "no"))
+}
+
 ; #25: recordings are often ad hoc, or start before Outlook knows the meeting, so they were named
 ; "Recording", and the only fix was to stop and start again. Rename shows on the panel while
 ; recording and on the Recording saved window; a small window lets you type a name or pick one of
@@ -1608,8 +1628,8 @@ TestWindowLayout() {
     wav := "C:\Rec\2026-11-13 082847 - Weekly planning with the product team and the design group - BFA76E00.wav"
     windows := []
     windows.Push(["Panel", MakePanel()])
-    for phase in ["Started", "Ended"] {
-        v := RecordingLines("00:00:12", "Ctrl + Alt + R", phase, "Weekly planning with the product team and the design group")
+    for phase in ["Started", "Ended", "Limit"] {
+        v := RecordingLines("03:30:00", "Ctrl + Alt + R", phase, "Weekly planning with the product team and the design group", 240)
         p := MakePanel()
         p["Status"].Text := v.status, p["Hint"].Text := v.hint, p["Action"].Text := v.action
         p["NotNow"].Visible := v.other != "", p["NotNow"].Text := v.other

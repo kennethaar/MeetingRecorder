@@ -234,7 +234,9 @@ public static class CaptureEngine {
      if(o.Gone && !o.Logged){o.Logged=true;Log("Speaker or headset "+Name(o.Device)+" stopped; recording goes on from the others");}
     }
     if(!onlyMe && outs.TrueForAll(o=>o.Gone))throw new Exception("An audio device disconnected.");
-    if(clock.Elapsed.TotalHours>=5){failure="Five-hour draft limit reached. Start a new recording.";break;}
+    // A file holds 5 hours (classic WAV stays under 4 GB). This part ends as saved; the app starts
+    // the next part when the session is kept going (#40).
+    if(clock.Elapsed.TotalHours>=5){Log("Five hours, the most one file holds: this part ends here");break;}
     if(clock.ElapsedMilliseconds-levelTick>=25){
      float othersNow=0;foreach(var o in outs)othersNow=Math.Max(othersNow,o.Feed.TakePeak());
      float meNow=mic==null?0:mic.Feed.TakePeak();

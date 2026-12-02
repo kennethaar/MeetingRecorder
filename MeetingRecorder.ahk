@@ -3,7 +3,7 @@
 Persistent
 ; Set before the first window: windows, message boxes and toasts use the tray icon (#8).
 TraySetIcon(A_ScriptDir "\MeetingRecorder.ico")
-AppVersion := "0.17.1"
+AppVersion := "0.18.0"
 AppDir := EnvGet("LOCALAPPDATA") "\MeetingRecorder"
 DirCreate(AppDir)
 ; What the app, Backend.ps1 and the capture engine did, to find out what went wrong (#21).
@@ -47,6 +47,9 @@ Child := 0
 StatusPath := AppDir "\status.ini"
 StopPath := AppDir "\stop.signal"
 StartTick := 0
+; The time limit (#40): minutes since the session's first part started, when it stops (4 hours, and
+; 4 more each Keep going), whether the warning was shown, and whether a new part continues one.
+SessionTick := 0, StopAtMin := 240, LimitWarned := false, Continuing := false
 Closing := false
 Restarting := false   ; Tray menu › Restart: start again once Closing is done
 Completion := 0
@@ -349,6 +352,7 @@ Repair(*) {
 }
 Toggle(*) {
  global State, Child, Folder, StatusPath, StopPath, StartTick, Action, InCall, MeetingTitle, MeetingPeople, RecPath, PendingTitle, Panel, OnlyMe
+ global SessionTick, StopAtMin, LimitWarned, Continuing
  if State = "Recording" || State = "Starting" {
   StopRecording()
   return
@@ -360,6 +364,8 @@ Toggle(*) {
  if Child && ProcessExist(Child)
   return
  SetCallPhase("")
+ if !Continuing   ; a new session, not the next part of one (#22, #40)
+  SessionTick := 0, StopAtMin := 240, LimitWarned := false
  try {
   DirCreate(Folder)
   if DriveGetSpaceFree(Folder) < 512
@@ -408,12 +414,15 @@ StopRecording(*) {
 }
 Poll() {
  global State, Child, StatusPath, StartTick, Action, Latest, Config, Closing, CallPhase, MeetingTitle, Discarding, PanelWasVisible, Panel, TxState, TxPercent, TxStep, TxDetail, InCall, PendingTitle, RecPath, AppDir
+ global SessionTick, StopAtMin, LimitWarned, Continuing
  if FileExist(StatusPath) {
   s := IniRead(StatusPath,"Capture","State","")
   detail := IniRead(StatusPath,"Capture","Detail","")
   if s = "Recording" && State = "Starting" {
    State := "Recording"
    StartTick := A_TickCount
+   if !SessionTick
+    SessionTick := A_TickCount
   }
   if (s = "Saved" || s = "Incomplete") && (State = "Recording" || State = "Saving" || State = "Starting") {
    separator := InStr(detail," | ")
@@ -436,7 +445,9 @@ Poll() {
      Panel.Hide()
     return
    }
-   again := s = "Incomplete" && StartAgain(prior, InCall, false)
+   ; A file holds 5 hours: a session kept going past that goes on in a new part (#40).
+   next := NextPart(s, prior, SessionTick ? (A_TickCount - SessionTick) / 60000 : 0, StopAtMin)
+   again := s = "Incomplete" && StartAgain(prior, InCall, false) || next
    ; Renamed while recording (#25): the name is given now that the file is done. A part started
    ; again in the same call gets the same name.
    if PendingTitle != "" {
@@ -465,12 +476,14 @@ Poll() {
    ; question about the first download never holds up starting the next part of a call.
    SetTimer(StartChecked.Bind(Latest, true), -100)
    if again {
-    AppLog("The recording stopped early during a Teams call: start again")
+    AppLog(next ? "The file is full: the session goes on in a new part" : "The recording stopped early during a Teams call: start again")
     if Child
      ProcessWaitClose(Child, 5)
+    Continuing := true
     Toggle()
+    Continuing := false
     if State = "Starting"
-     SetCallPhase("Again")
+     SetCallPhase(next ? "Next" : "Again")
     else AppLog("Could not start again while " State)
    }
   } else if s = "Error" && State != "Attention required" {
@@ -487,11 +500,23 @@ Poll() {
   }
  }
  if State = "Recording" {
-  seconds := (A_TickCount-StartTick)//1000
+  ; The whole session's time, also across new parts (#40).
+  seconds := (A_TickCount-(SessionTick ? SessionTick : StartTick))//1000
   elapsed := Format("{:02}:{:02}:{:02}",seconds//3600,Mod(seconds//60,60),Mod(seconds,60))
-  v := RecordingLines(elapsed, ShortcutText(), CallPhase, MeetingTitle)
+  v := RecordingLines(elapsed, ShortcutText(), CallPhase, MeetingTitle, StopAtMin)
   SetStatus(v.status, v.hint)
   A_IconTip := "Meeting Recorder`nRecording: " elapsed
+  switch LimitStep(seconds / 60, StopAtMin, LimitWarned) {
+   case "warn":
+    LimitWarned := true
+    AppLog("Time limit in 30 min: asked to keep going")
+    SetCallPhase("Limit")
+    ShowPanel()
+    TrayTip("The recording stops at " SubStr(LimitText(StopAtMin), 10, -13) ". Click Keep going on the panel to record 4 more hours.","Meeting Recorder",0x24)
+   case "stop":
+    AppLog("Time limit reached after " StopAtMin " min: stop")
+    StopRecording()
+  }
  } else A_IconTip := "Meeting Recorder`n" State (TxState = "Working" ? "`n" TranscribeTip(TxPercent, TxStep, TxDetail) : "")
  if Child && !ProcessExist(Child) {
   Child := 0
@@ -1884,8 +1909,12 @@ StartAgain(state, inCall, discard) {
 }
 ; The panel while recording. phase is CallPhase; other is the second button, Discard, or "" for
 ; none (#37: Keep recording did what doing nothing did, and Settings did nothing mid-recording).
-RecordingLines(elapsed, shortcut, phase, title) {
+RecordingLines(elapsed, shortcut, phase, title, stopAt := 240) {
  status := "Recording  " elapsed
+ if phase = "Limit"
+  return {status: status, hint: LimitText(stopAt), action: "Stop", other: "Keep going"}
+ if phase = "Next"
+  return {status: status, hint: "Goes on in a new part: a file holds 5 hours", action: "Stop", other: ""}
  if phase = "Started"
   return {status: status, hint: "Started for the Teams call", action: "Stop", other: "Discard"}
  if phase = "Ended"
@@ -1893,6 +1922,25 @@ RecordingLines(elapsed, shortcut, phase, title) {
  if phase = "Again"
   return {status: status, hint: "Started again: the last part stopped early", action: "Stop", other: ""}
  return {status: status, hint: "Stop: " shortcut, action: "Stop", other: ""}
+}
+; The time limit (#40): "warn" half an hour before it, once; "stop" when it is reached.
+LimitStep(minutes, stopAt, warned) {
+ if minutes >= stopAt
+  return "stop"
+ return minutes >= stopAt - 30 && !warned ? "warn" : ""
+}
+LimitText(stopAt) {
+ return "Stops at " stopAt // 60 ":" Format("{:02}", Mod(stopAt, 60)) ". Keep going?"
+}
+; A part that ended by itself, full at 5 hours, while the session is kept going: start the next.
+NextPart(state, prior, minutes, stopAt) {
+ return state = "Saved" && prior = "Recording" && minutes < stopAt
+}
+KeepGoing() {
+ global StopAtMin, LimitWarned
+ StopAtMin += 240, LimitWarned := false
+ AppLog("Keep going: the limit is now " StopAtMin " min")
+ SetCallPhase("")
 }
 SetCallPhase(phase) {
  global CallPhase, Action, NotNow, Panel
@@ -1910,6 +1958,10 @@ ActionClick(*) {
 }
 NotNowClick(*) {
  global CallPhase, Discarding
+ if CallPhase = "Limit" {
+  KeepGoing()
+  return
+ }
  if CallPhase != "Started"
   return
  AppLog("Discard clicked")
@@ -2135,7 +2187,7 @@ HelpTopics() {
                 "Tell the others copies a notice. Paste it in the meeting chat with Ctrl+V.",
                 "With Only me in Settings, the Others line says not recorded and only you are saved.",
                 "Others are not told that you record. Follow the recording rules where you work.",
-                "A recording stops by itself after five hours.",
+                "At 3:30 the panel asks Keep going? Click it for 4 more hours. With no answer it stops at 4:00.",
             ],
         },
         {
@@ -2154,7 +2206,7 @@ HelpTopics() {
                 ["Panel.Hint", "What to do next"],
                 ["?Panel.Name", "Meeting name, with Rename"],
                 ["Panel.Action", "Stop and save"],
-                ["?Panel.NotNow", "Discard the recording"],
+                ["?Panel.NotNow", "Discard, or keep going near the limit"],
             ],
             view: "Panel",
             more: [
