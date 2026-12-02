@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.1 - 2026-12-02
+
+- Transcribe a recording: the Recording saved window opens when a recording
+  is saved, instead of an "Invalid callback function" error. Help's topic
+  links work too (#37).
+
 ## 0.17.0 - 2026-12-02
 
 - Transcribe a recording: every recording is transcribed as soon as it is

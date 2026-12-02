@@ -3,7 +3,7 @@
 Persistent
 ; Set before the first window: windows, message boxes and toasts use the tray icon (#8).
 TraySetIcon(A_ScriptDir "\MeetingRecorder.ico")
-AppVersion := "0.17.0"
+AppVersion := "0.17.1"
 AppDir := EnvGet("LOCALAPPDATA") "\MeetingRecorder"
 DirCreate(AppDir)
 ; What the app, Backend.ps1 and the capture engine did, to find out what went wrong (#21).
@@ -523,7 +523,7 @@ OpenNotice(wav,kind,note:="",at:="") {
  global Completion
  ReplaceNotice(wav,kind,note)
  Completion["Transcribe"].OnEvent("Click",TranscribeClick)
- Completion["ShowFile"].OnEvent("Click",(ctrl,id) => id = "again" ? TranscribeAgain() : ShowInExplorer(CompletionWav))
+ Completion["ShowFile"].OnEvent("Click",(ctrl,id,*) => id = "again" ? TranscribeAgain() : ShowInExplorer(CompletionWav))
  Completion["FileName"].OnEvent("Click",(*) => OpenRename(CompletionWav))
  Completion.OnEvent("Close",HideNotice)
  Completion.OnEvent("Escape",HideNotice)
@@ -1072,7 +1072,7 @@ ShowAbout(*) {
   try g.Destroy()
  topics := HelpTopics()
  g := MakeAbout(AppVersion,A_ScriptDir "\MeetingRecorder.ico",topics)
- g["Topics"].OnEvent("Click",(ctrl,id) => (g.Hide(), ShowHelp(topics[Integer(id)])))
+ g["Topics"].OnEvent("Click",(ctrl,id,*) => (g.Hide(), ShowHelp(topics[Integer(id)])))
  g["OK"].OnEvent("Click",(*) => g.Hide())
  g.OnEvent("Escape",(*) => g.Hide())
  g.Show()

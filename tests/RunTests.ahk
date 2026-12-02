@@ -13,6 +13,7 @@ Root := RegExReplace(A_ScriptDir, "\\[^\\]+$")
 Filter := A_Args.Length ? A_Args[1] : ""
 Tests := [
     ["App script loads without errors or warnings (#2)", TestAppLoads],
+    ["Every click handler takes all the arguments a click passes (#37)", TestClickHandlers],
     ["Version matches newest changelog entry", TestVersion],
     ["Changelog format", TestChangelogFormat],
     ["Changelog items name a help topic", TestChangelogTopics],
@@ -83,6 +84,21 @@ ExitApp(Failures ? 1 : 0)
 ; Bug #2: a syntax error kept the app from starting, and an unknown function
 ; (DriveSpaceFree) made every recording fail. /validate loads without running;
 ; a temp copy gets #Warn ... StdOut so warnings print instead of opening a dialog.
+; #37: the Recording saved window failed with "Invalid callback function" when a recording was
+; saved. A Link's Click passes three arguments (control, id, href); a handler written for two is
+; refused when it is attached, which only happens with the window open, so loading the script did
+; not catch it. Every Click handler written in place must end in * to take what it does not use.
+TestClickHandlers() {
+    src := FileRead(Root "\MeetingRecorder.ahk", "UTF-8")
+    bad := [], pos := 1
+    while pos := RegExMatch(src, 'OnEvent\("Click",\s*\(([^)]*)\)\s*=>', &m, pos) {
+        if !RegExMatch(m[1], "\*\s*$")
+            bad.Push(m[0])
+        pos += m.Len
+    }
+    Check(!bad.Length, "Click handlers that refuse the extra arguments:`n" Join(bad))
+}
+
 TestAppLoads() {
     base := A_Temp "\MeetingRecorder-validate-" A_TickCount
     try {
