@@ -1,9 +1,32 @@
 # Runs tests\RunTests.ahk with AutoHotkey v2 and prints its results.
 # Usage: pwsh -File tests\Run-Tests.ps1 [-Filter "part of a test name"] [-FailuresOnly]
-param([string]$Filter = '', [switch]$FailuresOnly)
+# -AutoHotkey "path\to\AutoHotkey64.exe" when it is not found by itself.
+param([string]$Filter = '', [switch]$FailuresOnly, [string]$AutoHotkey = '')
 $ErrorActionPreference = 'Stop'
-$ahk = Join-Path $env:ProgramFiles 'AutoHotkey\v2\AutoHotkey64.exe'
-if (!(Test-Path $ahk)) { throw "AutoHotkey v2 not found at $ahk" }
+# AutoHotkey v2 is often installed for one user only, without admin rights, so it is not always in
+# Program Files. Look where Explorer looks: the program that opens .ahk files for this user.
+function Find-AutoHotkey {
+    $tried = @($AutoHotkey, $env:AHK_PATH,
+        (Join-Path $env:ProgramFiles 'AutoHotkey\v2\AutoHotkey64.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\AutoHotkey\v2\AutoHotkey64.exe')) | Where-Object { $_ }
+    foreach ($p in $tried) { if (Test-Path -LiteralPath $p) { return $p } }
+    $cmd = Get-Command AutoHotkey64.exe -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    Add-Type -Namespace Win -Name Assoc -MemberDefinition '[DllImport("shlwapi.dll", CharSet = CharSet.Unicode)] public static extern int AssocQueryString(int flags, int str, string assoc, string verb, System.Text.StringBuilder outText, ref int size);'
+    $text = New-Object Text.StringBuilder 1024; $size = 1024
+    if ([Win.Assoc]::AssocQueryString(0, 2, '.ahk', 'open', $text, [ref]$size) -eq 0) {   # 2: the program
+        $exe = $text.ToString()
+        if ((Split-Path $exe -Leaf) -eq 'AutoHotkey64.exe') { return $exe }
+        # The v2 installer opens scripts with its launcher (UX\AutoHotkeyUX.exe); v2 sits beside UX.
+        foreach ($dir in @((Split-Path $exe), (Split-Path (Split-Path $exe)))) {
+            $p = Join-Path $dir 'v2\AutoHotkey64.exe'
+            if (Test-Path -LiteralPath $p) { return $p }
+        }
+        $tried += "$exe (opens .ahk files)"
+    }
+    throw "AutoHotkey v2 not found. Looked at:`n  $($tried -join "`n  ")`nRun again with -AutoHotkey `"path\to\AutoHotkey64.exe`"."
+}
+$ahk = Find-AutoHotkey
 # MeetingRecorder.ahk cannot be included without starting the app. Copy the functions the tests
 # call to a temp file; RunTests.ahk includes it from there. A function must start at column 0
 # with "Name(...) {" and end with the first "}" at column 0.
