@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.18.0 - 2026-12-02
+
+- Record a meeting: half an hour before the time limit, the panel asks Keep
+  going? Click it to record 4 more hours, as often as you like. Past 5 hours
+  the recording goes on in a new part. With no answer it stops at 4:00, and
+  the clock counts the whole session (#40).
+
 ## 0.17.1 - 2026-12-02
 
 - Transcribe a recording: the Recording saved window opens when a recording

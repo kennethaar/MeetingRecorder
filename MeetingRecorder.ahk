@@ -512,7 +512,7 @@ Poll() {
     AppLog("Time limit in 30 min: asked to keep going")
     SetCallPhase("Limit")
     ShowPanel()
-    TrayTip("The recording stops at " SubStr(LimitText(StopAtMin), 10, -13) ". Click Keep going on the panel to record 4 more hours.","Meeting Recorder",0x24)
+    TrayTip("The recording stops at " LimitClock(StopAtMin) ". Click Keep going on the panel to record 4 more hours.","Meeting Recorder",0x24)
    case "stop":
     AppLog("Time limit reached after " StopAtMin " min: stop")
     StopRecording()
@@ -1930,8 +1930,9 @@ LimitStep(minutes, stopAt, warned) {
  return minutes >= stopAt - 30 && !warned ? "warn" : ""
 }
 LimitText(stopAt) {
- return "Stops at " stopAt // 60 ":" Format("{:02}", Mod(stopAt, 60)) ". Keep going?"
+ return "Stops at " LimitClock(stopAt) ". Keep going?"
 }
+LimitClock(stopAt) => stopAt // 60 ":" Format("{:02}", Mod(stopAt, 60))
 ; A part that ended by itself, full at 5 hours, while the session is kept going: start the next.
 NextPart(state, prior, minutes, stopAt) {
  return state = "Saved" && prior = "Recording" && minutes < stopAt
