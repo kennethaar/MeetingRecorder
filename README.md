@@ -36,7 +36,7 @@ keep just what you said and promised. Best with a headset.
 - The others are not told automatically. Click **Tell the others** on the panel
   and paste the notice in the meeting chat. Follow the rules where you work.
 - Muting yourself in Teams may not mute the recording.
-- One recording can be up to 5 hours.
+- At 3:30 it asks **Keep going?** No answer, and it stops at 4:00.
 
 ## Install
 
