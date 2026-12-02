@@ -181,7 +181,9 @@ public static class CaptureEngine {
  }
  public static void Run(string output,string status,string stop,int parent){Run(output,status,stop,parent,"");}
  public static void Run(string output,string status,string stop,int parent,string micId){Run(output,status,stop,parent,micId,"");}
- public static void Run(string output,string status,string stop,int parent,string micId,string speakersId){
+ public static void Run(string output,string status,string stop,int parent,string micId,string speakersId){Run(output,status,stop,parent,micId,speakersId,false);}
+ // onlyMe (#39): the microphone only; the left channel (Others) is written as silence.
+ public static void Run(string output,string status,string stop,int parent,string micId,string speakersId,bool onlyMe){
   stateFile=status; stopping=false; failure="";
   logFile=Path.Combine(Path.GetDirectoryName(Path.GetFullPath(status)),"MeetingRecorder.log");
   Mic mic=null;List<Output> outs=new List<Output>();MMDeviceEnumerator devices=null;
@@ -193,8 +195,9 @@ public static class CaptureEngine {
    if(md==null)throw new Exception("No microphone is on. Turn one on and try again.");
    if(!string.IsNullOrEmpty(micId) && md.ID!=micId)Log("The chosen microphone is not connected, so "+Name(md)+" records you");
    mic=OpenMic(md);
-   outs=OpenOutputs(devices,speakersId);
-   if(outs.Count==0)throw new Exception("No speaker or headset is on. Turn one on and try again.");
+   if(onlyMe)Log("Only me: the speakers are not recorded");
+   else outs=OpenOutputs(devices,speakersId);
+   if(!onlyMe && outs.Count==0)throw new Exception("No speaker or headset is on. Turn one on and try again.");
    file=new FileStream(output,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read);Header(file,0);
    mic.Capture.StartRecording();
    foreach(var o in outs){try{o.Capture.StartRecording();}catch{o.Gone=true;}}
@@ -207,9 +210,9 @@ public static class CaptureEngine {
     }
     Thread.Sleep(10);
    }
-   if(outs.TrueForAll(o=>o.Gone))throw new Exception("Capture did not confirm startup.");
+   if(!onlyMe && outs.TrueForAll(o=>o.Gone))throw new Exception("Capture did not confirm startup.");
    var names=new List<string>();foreach(var o in outs)if(!o.Gone)names.Add(o.Device.FriendlyName);
-   string speakers=string.Join(", ",names.ToArray());
+   string speakers=onlyMe?"only me":string.Join(", ",names.ToArray());
    started=true;clock.Start();Status("Recording",mic.Device.FriendlyName+" / "+speakers);
    float[] left=new float[4800],right=new float[4800],one=new float[4800];byte[] pcm=new byte[19200];long frames=0;long checkpoint=0;
    try{levels=new FileStream(levelFile,FileMode.Create,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete);}catch(Exception ex){Log("No sound levels for the panel: "+ex.Message);}
@@ -230,7 +233,7 @@ public static class CaptureEngine {
      if(!Active(o.Device))o.Gone=true;
      if(o.Gone && !o.Logged){o.Logged=true;Log("Speaker or headset "+Name(o.Device)+" stopped; recording goes on from the others");}
     }
-    if(outs.TrueForAll(o=>o.Gone))throw new Exception("An audio device disconnected.");
+    if(!onlyMe && outs.TrueForAll(o=>o.Gone))throw new Exception("An audio device disconnected.");
     if(clock.Elapsed.TotalHours>=5){failure="Five-hour draft limit reached. Start a new recording.";break;}
     if(clock.ElapsedMilliseconds-levelTick>=25){
      float othersNow=0;foreach(var o in outs)othersNow=Math.Max(othersNow,o.Feed.TakePeak());

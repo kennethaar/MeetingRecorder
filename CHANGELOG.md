@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.17.0 - 2026-12-01
+## 0.17.0 - 2026-12-02
 
 - Transcribe a recording: every recording is transcribed as soon as it is
   saved. Click Cancel if you do not want it; the recording is kept. The
@@ -10,6 +10,12 @@
 - Transcribe a recording: if the app closes while transcribing, it goes on
   where it stopped the next time it starts, and so do the recordings waiting
   in line. One you cancelled is left alone (#28).
+- Record a meeting: Tell the others, under the hint while you record, copies a
+  short notice that this meeting is recorded on your PC. Paste it in the
+  meeting chat with Ctrl+V. Nothing is copied unless you click (#38).
+- Settings: Record Only me keeps just your microphone, for what you said and
+  promised. The first start asks which you want. The transcript has only your
+  lines and takes about half as long. Best with a headset (#39).
 - Record a meeting: the sound bars say where each side comes from: Others is
   your speakers, Me is your microphone (#33).
 - Settings: pick the speakers that record Others, the same way as the

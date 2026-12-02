@@ -374,6 +374,14 @@ def part_paths(wav, out, model_name):
 TIMING_PENDING = "# word timing=pending"
 
 
+def others_recorded(left):
+    """False when the Others channel is silence, as with Only me (#39): then it is not written
+    down. Rounding can leave a stray 1/32768; anything louder than that counts as sound."""
+    import numpy as np
+
+    return len(left) > 0 and float(np.max(np.abs(left))) > 1.5 / 32768
+
+
 def read_part(path):
     """(language, rows, timing pending) of a saved part, or None when there is none. A part is
     saved once written down, with word timing pending, and again when its words are timed (#26)."""
@@ -537,6 +545,11 @@ def main(wav, status, out, hint="", model_name="large-v3-turbo"):
         with stage("Audio"):
             left, right = read_channels(wav)
             print("%.0f s of audio" % (len(left) / SAMPLE_RATE))
+        if "Others" in to_write and not others_recorded(left):
+            # Only me (#39): nothing came from the speakers, so there is nothing to write down.
+            print("Others is silent (Only me): skipped")
+            to_write.remove("Others")
+            saved["Others"] = (language, [], False)
     if to_write:
         get_speech_model(status, model_name, resumed)
         set_state(status, "Working", 0, "Loading the speech model", 1, resumed)

@@ -26,6 +26,8 @@ MicrophoneName := IniRead(Config, "Settings", "MicrophoneName", "")
 ; Speakers for Others (#36): device id, or "" for every speaker and headset that is on.
 Speakers := IniRead(Config, "Settings", "Speakers", "")
 SpeakersName := IniRead(Config, "Settings", "SpeakersName", "")
+; Only me (#39): record the microphone only, not the speakers.
+OnlyMe := IniRead(Config, "Settings", "OnlyMe", 0) = 1
 ; Speech model for Transcribe (#15): large-v3-turbo (Fast) or large-v3 (Accurate).
 SpeechModel := IniRead(Config, "Settings", "Model", "large-v3-turbo") = "large-v3" ? "large-v3" : "large-v3-turbo"
 InCall := false        ; a Teams call is using the microphone
@@ -65,6 +67,7 @@ Action.OnEvent("Click", ActionClick)
 NotNow := Panel["NotNow"]
 NotNow.OnEvent("Click", NotNowClick)
 Panel["Name"].OnEvent("Click", (*) => OpenRename("recording"))
+Panel["Tell"].OnEvent("Click", TellClick)
 Panel.OnEvent("Close", (*) => Panel.Hide())
 OnMessage(0x0010, PreventRecordingClose)
 OnMessage(0x0232, RememberPosition)
@@ -100,10 +103,8 @@ if TxQueue.Length {
 }
 ; First start (#37): the defaults work, so say how to start and get out of the way. Settings is in
 ; the tray menu for anyone who needs it.
-if !FileExist(Config) {
- MsgBox("Meeting Recorder records your calls on this PC and writes down what was said.`n`nJoin a Teams call, or press " ShortcutText() ". The transcript is written when the recording is saved.`n`nMuting yourself in the call may not mute the recording. Others are not told that you record, so follow the rules where you work.", "Welcome to Meeting Recorder", "Iconi")
- IniWrite(Folder, Config, "Settings", "Folder")
-}
+if !FileExist(Config)
+ ShowWelcome()
 
 ; ---------------------------------------------------------------- windows (#9)
 ; Layout rules, checked by the layout test: the same margin all round, buttons at the bottom
@@ -117,6 +118,7 @@ MakePanel() {
  g.AddText("vStatus w280 +0x4000", "Getting ready...")
  g.SetFont("s9 w400 c595959")
  g.AddText("vHint y+2 w280 +0x4000", "")
+ g.AddLink("vTell y+2 w280 Hidden", TellText(false))   ; while recording (#38)
  g.AddLink("vName y+2 w280 Hidden", "")   ; while recording: the name and Rename (#25)
  ; While recording: how loud Others and Me are (#24). LayoutPanel places them.
  ; The labels say where each side comes from (#33).
@@ -128,6 +130,7 @@ MakePanel() {
  ; One button that says what it does (#37); Discard joins it while a Teams call is on.
  g.AddButton("vAction xm y+10 w280 Default", "Start recording")
  g.AddButton("vNotNow x+8 w136 Hidden", "Discard")
+ g.OnlyMe := false   ; Only me (#39): no Others bar
  LayoutPanel(g)
  return g
 }
@@ -135,12 +138,17 @@ MakePanel() {
 LayoutPanel(g) {
  g["Hint"].GetPos(,&y,,&h)
  y += h
+ if g["Tell"].Visible {
+  g["Tell"].Move(,y += 2)
+  g["Tell"].GetPos(,,,&h)
+  y += h
+ }
  if g["Name"].Visible {
   g["Name"].Move(,y += 2)
   g["Name"].GetPos(,,,&h)
   y += h
  }
- if g["Others"].Visible
+ if g["OthersLabel"].Visible
   for row in ["Others","Me"] {
    g[row "Label"].Move(,y += row = "Others" ? 8 : 4)
    g[row "Label"].GetPos(,,,&h)
@@ -162,10 +170,11 @@ SetPanelLevels(g, show, levels) {
  for name, value in Map("Others",others,"Me",me)
   if g[name].Value != value
    g[name].Value := value + 1, g[name].Value := value
- if g["Others"].Visible = show
+ if g["OthersLabel"].Visible = show && g["Others"].Visible = (show && !g.OnlyMe)
   return
- for name in ["OthersLabel","Others","MeLabel","Me"]
+ for name in ["OthersLabel","MeLabel","Me"]
   g[name].Visible := show
+ g["Others"].Visible := show && !g.OnlyMe
  LayoutPanel(g)
  if DllCall("IsWindowVisible","Ptr",g.Hwnd)
   g.Show("NoActivate AutoSize")
@@ -179,6 +188,35 @@ PollLevels() {
   levels := ""
  else try levels := FileRead(StatusPath ".levels")
  SetPanelLevels(Panel, State = "Recording" || State = "Starting", levels)
+}
+; Only me (#39): the Others line says it is not recorded, and has no bar.
+SetPanelOnlyMe(g, on) {
+ g.OnlyMe := on
+ g["OthersLabel"].Text := "Others " Chr(0xB7) " " (on ? "not recorded" : "your speakers")
+ if g["OthersLabel"].Visible
+  g["Others"].Visible := !on
+}
+; Tell the others (#38): a link under the hint while recording. It copies TellNotice() only when
+; clicked, so the user's own clipboard is never overwritten unasked.
+TellNotice() {
+ return "I'm recording this meeting on my PC for my own notes. Nothing is uploaded or shared with external services as I only use local AI for transcription. Tell me if you'd rather I didn't."
+}
+TellText(copied) {
+ return copied ? "Copied. Paste it in the meeting chat (Ctrl+V)." : "<a>Tell the others</a>"
+}
+SetPanelTell(g, show) {
+ if g["Tell"].Visible = show
+  return
+ g["Tell"].Visible := show
+ LayoutPanel(g)
+ if DllCall("IsWindowVisible","Ptr",g.Hwnd)
+  g.Show("NoActivate AutoSize")
+}
+TellClick(*) {
+ global Panel
+ A_Clipboard := TellNotice()
+ Panel["Tell"].Text := TellText(true)
+ AppLog("Tell the others: notice copied")
 }
 ; Shows or hides the panel's name line, and fits the panel to it when it is on screen.
 SetPanelName(g, show, title) {
@@ -310,7 +348,7 @@ Repair(*) {
  Run(PSCommand("Setup") " -Status " Q(StatusPath),, "Hide", &Child)
 }
 Toggle(*) {
- global State, Child, Folder, StatusPath, StopPath, StartTick, Action, InCall, MeetingTitle, MeetingPeople, RecPath, PendingTitle
+ global State, Child, Folder, StatusPath, StopPath, StartTick, Action, InCall, MeetingTitle, MeetingPeople, RecPath, PendingTitle, Panel, OnlyMe
  if State = "Recording" || State = "Starting" {
   StopRecording()
   return
@@ -336,12 +374,14 @@ Toggle(*) {
   RecPath := name, PendingTitle := ""
   if title != ""
    try SaveMeetingHint(AppDir "\meetings.ini", id, title, MeetingPeople)   ; never blocks a recording
-  AppLog("Start recording" (InCall ? " for a Teams call" : "") ": " name (Microphone = "" ? "" : ", microphone " MicrophoneName) (Speakers = "" ? "" : ", speakers " SpeakersName))
+  AppLog("Start recording" (InCall ? " for a Teams call" : "") ": " name (Microphone = "" ? "" : ", microphone " MicrophoneName) (Speakers = "" ? "" : ", speakers " SpeakersName) (OnlyMe ? ", only me" : ""))
   State := "Starting"
   ShowState()
+  Panel["Tell"].Text := TellText(false)
+  SetPanelOnlyMe(Panel, OnlyMe)
   Action.Text := "Stop"
   ShowPanel()
-  Run(PSCommand("Record") " -Output " Q(name) " -Status " Q(StatusPath) " -Stop " Q(StopPath) " -ParentId " DllCall("GetCurrentProcessId") (Microphone = "" ? "" : " -Microphone " Q(Microphone)) (Speakers = "" ? "" : " -Speakers " Q(Speakers)),, "Hide", &Child)
+  Run(PSCommand("Record") " -Output " Q(name) " -Status " Q(StatusPath) " -Stop " Q(StopPath) " -ParentId " DllCall("GetCurrentProcessId") (Microphone = "" ? "" : " -Microphone " Q(Microphone)) (Speakers = "" ? "" : " -Speakers " Q(Speakers)) (OnlyMe ? " -OnlyMe" : ""),, "Hide", &Child)
   StartTick := A_TickCount
  } catch as e {
   AppLog("Cannot start recording: " e.Message)
@@ -466,6 +506,7 @@ Poll() {
  }
  SetPanelName(Panel, State = "Recording" || State = "Starting", PendingTitle != "" ? PendingTitle : RecordingTitle(StrReplace(RecPath,".partial.wav",".wav")).name)
  SetTrayAction(A_TrayMenu, TrayActionText(State))
+ SetPanelTell(Panel, State = "Recording" || State = "Starting")
  static logged := ""
  if State != logged
   AppLog("State: " (logged := State))
@@ -862,7 +903,7 @@ HelpView(view) {
    : {g: MakeNotice(Latest != "" ? Latest : Folder "\Recording.wav","Saved",""), temp: true}
  if SettingsHwnd && WinExist(SettingsHwnd) && WinGetMinMax(SettingsHwnd) != -1
   return {g: GuiFromHwnd(SettingsHwnd), temp: false}
- return {g: MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child),SpeakerList(),Speakers,SpeakersName), temp: true}
+ return {g: MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child),SpeakerList(),Speakers,SpeakersName,OnlyMe), temp: true}
 }
 ; A picture of window g for help (#29): its inside, shrunk to fit boxW x boxH points, with a
 ; numbered blue badge on each legend thing that is on screen. A hidden window is shown off screen
@@ -1105,7 +1146,7 @@ Settings(*) {
   return
  }
  ; Only offered when classic Outlook is installed; new Outlook has no local calendar access.
- g := MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child),SpeakerList(),Speakers,SpeakersName)
+ g := MakeSettings(Folder,Shortcut,DetectOn,CalendarOn,OutlookInstalled(),MicList(),Microphone,MicrophoneName,SpeechModel,StartupOn,Child && ProcessExist(Child),SpeakerList(),Speakers,SpeakersName,OnlyMe)
  SettingsHwnd := g.Hwnd
  f := g["Folder"], h := g["Shortcut"], d := g["Detect"], st := g["Startup"]
  c := 0
@@ -1136,7 +1177,7 @@ Settings(*) {
   g.Destroy()
  }
  SaveSettings(*) {
-  global Folder, Shortcut, Config, DetectOn, CalendarOn, Microphone, MicrophoneName, SpeechModel, StartupOn, Speakers, SpeakersName
+  global Folder, Shortcut, Config, DetectOn, CalendarOn, Microphone, MicrophoneName, SpeechModel, StartupOn, Speakers, SpeakersName, OnlyMe
   try {
    newKey := h.Value
    if newKey = ""
@@ -1163,13 +1204,15 @@ Settings(*) {
    Speakers := o.id, SpeakersName := o.id = "" ? "" : o.name
    IniWrite(Speakers,Config,"Settings","Speakers")
    IniWrite(SpeakersName,Config,"Settings","SpeakersName")
+   OnlyMe := RecordChoice(g)
+   IniWrite(OnlyMe ? 1 : 0,Config,"Settings","OnlyMe")
    SpeechModel := ModelChoice(g)
    IniWrite(SpeechModel,Config,"Settings","Model")
    StartupOn := st.Value = 1
    IniWrite(StartupOn ? 1 : 0,Config,"Settings","Startup")
    if (change := SetStartWithWindows(StartupOn,StartupLink)) != ""
     AppLog(change)
-   AppLog("Settings saved: folder " Folder ", shortcut " Shortcut ", start with Windows " StartupOn ", Teams " DetectOn ", Outlook " CalendarOn ", microphone " (Microphone = "" ? "Windows default" : MicrophoneName) ", speakers " (Speakers = "" ? "all" : SpeakersName) ", model " SpeechModel)
+   AppLog("Settings saved: folder " Folder ", shortcut " Shortcut ", start with Windows " StartupOn ", Teams " DetectOn ", Outlook " CalendarOn ", microphone " (Microphone = "" ? "Windows default" : MicrophoneName) ", speakers " (Speakers = "" ? "all" : SpeakersName) ", only me " OnlyMe ", model " SpeechModel)
    CloseSettings()
   } catch as e {
    AppLog("Settings not saved: " e.Message)
@@ -1178,7 +1221,7 @@ Settings(*) {
  }
 }
 ; Folder with Browse beside it, the shortcut, the Teams choices, then Save and Cancel.
-MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micName := "",model := "",startup := true,busy := false,speakers := "",spk := "",spkName := "") {
+MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micName := "",model := "",startup := true,busy := false,speakers := "",spk := "",spkName := "",onlyMe := false) {
  m := SourceItems(IsObject(mics) ? mics : [{id: "", name: "Windows default"}], mic, micName)
  o := SourceItems(IsObject(speakers) ? speakers : [{id: "", name: "All speakers and headsets"}], spk, spkName)
  g := Gui("-MinimizeBox","Meeting Recorder settings")
@@ -1191,9 +1234,13 @@ MakeSettings(folder,shortcut,detect,calendar,outlook,mics := "",mic := "",micNam
  g.AddButton("vBrowse x+8 yp w92 h" h,"Browse...")
  g.AddText("xm y+14 w440","Shortcut to start and stop")
  g.AddHotkey("vShortcut y+4 w200",shortcut)
+ ; Who is recorded (#39). With Only me the speakers are not used, so they are greyed out.
+ g.AddText("vRecordLabel xm y+14 w440","Record")
+ g.AddDropDownList("vRecord y+4 w440 Choose" (onlyMe ? 2 : 1),["Me and the others","Only me"])
+ g["Record"].OnEvent("Change",(ctrl,*) => ctrl.Gui["Speakers"].Enabled := ctrl.Value = 1)
  ; Others above Me, named like the bars on the panel (#33, #36).
- g.AddText("vSpeakersLabel xm y+14 w440","Others " Chr(0xB7) " your speakers")
- g.AddDropDownList("vSpeakers y+4 w440 Choose" o.pick,o.names)
+ g.AddText("vSpeakersLabel xm y+12 w440","Others " Chr(0xB7) " your speakers")
+ g.AddDropDownList("vSpeakers y+4 w440 Choose" o.pick (onlyMe ? " Disabled" : ""),o.names)
  g.AddProgress("vSpeakerLevel y+8 w260 h10 Range0-100",0)
  g.AddText("vSpeakerLevelHint x+8 yp-4 w172","Play a sound to test it")
  g.AddText("vMicrophoneLabel xm y+12 w440","Me " Chr(0xB7) " your microphone")
@@ -1364,6 +1411,43 @@ MicMeterClose(m) {
 ; The microphone picked in Settings: {id, name}; id "" = Windows default.
 MicChoice(g) {
  return g.Mics[g["Microphone"].Value]
+}
+; Only me picked in Settings (#39).
+RecordChoice(g) {
+ return g["Record"].Value = 2
+}
+; The first start (#37, #39): what the app does, then one question, what to record. Me and the
+; others is the default.
+MakeWelcome(shortcut) {
+ g := Gui("-MinimizeBox","Welcome to Meeting Recorder")
+ g.MarginX := 16, g.MarginY := 14
+ g.SetFont("s10","Segoe UI")
+ g.AddText("w440","Meeting Recorder records your calls on this PC and writes down what was said. Join a Teams call, or press " shortcut ".")
+ g.SetFont("s12 w600")
+ g.AddText("vQuestion w440 y+14","What should it record?")
+ g.SetFont("s10 w400")
+ g.AddText("w440 y+6","Me and the others: the whole call. The transcript shows who said what.")
+ g.AddText("w440 y+6","Only me: just what you say and promise. Best with a headset.")
+ g.SetFont("s9 c595959")
+ g.AddText("w440 y+14","Muting yourself in the call may not mute the recording. Others are not told that you record, so follow the rules where you work. You can change this in Settings.")
+ g.SetFont("s10 cDefault")
+ g.AddButton("vOnlyMe x188 y+16 w120","Only me")
+ g.AddButton("vBoth x+8 w140 Default","Me and the others")
+ return g
+}
+ShowWelcome() {
+ global OnlyMe, Config, Folder
+ w := MakeWelcome(ShortcutText())
+ picked := {onlyMe: false}
+ w["OnlyMe"].OnEvent("Click",(*) => (picked.onlyMe := true, w.Hide()))
+ w["Both"].OnEvent("Click",(*) => w.Hide())
+ w.Show()
+ WinWaitClose(w.Hwnd)   ; closing the window keeps the default, Me and the others
+ OnlyMe := picked.onlyMe
+ w.Destroy()
+ IniWrite(Folder, Config, "Settings", "Folder")
+ IniWrite(OnlyMe ? 1 : 0, Config, "Settings", "OnlyMe")
+ AppLog("First start: record " (OnlyMe ? "only me" : "me and the others"))
 }
 ; The speakers picked in Settings (#36): {id, name}; id "" = all speakers and headsets.
 SpeakerChoice(g) {
@@ -2031,10 +2115,11 @@ HelpTopics() {
                 "When the timer runs and the bars move, it records.",
                 "Press the shortcut again, or click Stop, to save.",
             ],
-            keys: [["Ctrl + Alt + R", "Start or stop. You can change it in Settings."]],
+            keys: [["Ctrl + Alt + R", "Start or stop."]],
             legend: [
                 ["Panel.Status", "Status and recording time"],
                 ["Panel.Hint", "The shortcut, or what to do next"],
+                ["?Panel.Tell", "Copy a notice for the chat"],
                 ["?Panel.Name", "The name. Click Rename to change it"],
                 ["?Panel.Others", "From your speakers"],
                 ["?Panel.Me", "From your microphone"],
@@ -2047,6 +2132,8 @@ HelpTopics() {
                 "If a bar stays empty while someone talks, that side is not recorded. Check the speaker or microphone in Windows and in Settings.",
                 "Rename: type a name, or pick one of today's meetings from Outlook. The file gets the name when it is saved.",
                 "Muting yourself in the call may not mute this recording.",
+                "Tell the others copies a notice. Paste it in the meeting chat with Ctrl+V.",
+                "With Only me in Settings, the Others line says not recorded and only you are saved.",
                 "Others are not told that you record. Follow the recording rules where you work.",
                 "A recording stops by itself after five hours.",
             ],
@@ -2084,7 +2171,7 @@ HelpTopics() {
             words: "settings folder shortcut hotkey save location options teams outlook calendar microphone mic speakers speaker output sound source headset level start startup windows sign in boot automatic log file repair backend error problem wrong troubleshoot",
             what: "Choose how the app records and transcribes, and whether it starts with Windows.",
             steps: [
-                "Right-click the red dot and choose Settings.",
+                "Open Settings from the tray menu.",
                 "Type a folder, or click Browse.",
                 "Click the shortcut box, press new keys.",
                 "Pick your speakers and microphone, and test them.",
@@ -2093,8 +2180,8 @@ HelpTopics() {
             keys: [],
             legend: [
                 ["Settings.Folder", "Recordings folder"],
-                ["Settings.Browse", "Pick a folder"],
                 ["Settings.Shortcut", "Start and stop keys"],
+                ["Settings.Record", "Who is recorded"],
                 ["Settings.Speakers", "Your speakers"],
                 ["Settings.SpeakerLevel", "Speaker level"],
                 ["Settings.Microphone", "Your microphone"],
@@ -2114,6 +2201,7 @@ HelpTopics() {
                 "Changes apply to the next recording.",
                 "Open log file shows what the app did and when. Older lines move to MeetingRecorder.1.log, .2 and .3.",
                 "Repair audio backend is greyed out while you record.",
+                "Only me records just your microphone, so the speakers are greyed out. Best with a headset.",
                 "Restart the app closes it and starts it again. A running recording is saved first.",
                 "Start with Windows puts a Meeting Recorder shortcut in your Startup folder.",
                 "If your microphone is missing or stops during a call, the Windows default records you instead.",

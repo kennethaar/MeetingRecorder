@@ -22,6 +22,9 @@ They are recorded apart, so the transcript never mixes them up. A bar stays
 empty while someone talks? Pick the right speakers or microphone in **Settings**
 (right-click the red dot by the clock).
 
+**Only want your own words?** Pick *Only me* on first start (or in Settings) to
+keep just what you said and promised. Best with a headset.
+
 ## Why
 
 - **No bot joins the call.** No upload, no cloud, no account.
@@ -30,8 +33,8 @@ empty while someone talks? Pick the right speakers or microphone in **Settings**
 
 ## Before you rely on it
 
-- The others are not told you record. Tell them, and follow the rules where
-  you work.
+- The others are not told automatically. Click **Tell the others** on the panel
+  and paste the notice in the meeting chat. Follow the rules where you work.
 - Muting yourself in Teams may not mute the recording.
 - One recording can be up to 5 hours.
 

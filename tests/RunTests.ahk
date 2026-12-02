@@ -27,6 +27,9 @@ Tests := [
     ["Recording uses the chosen microphone, or the Windows default when it is missing (#14)", TestMicRecording],
     ["Settings lets you pick the speakers for Others, all of them by default (#36)", TestSpeakerSettings],
     ["Recording uses only the chosen speakers, or all of them when they are missing (#36)", TestChosenSpeakers],
+    ["Tell the others copies a notice for the meeting chat, only when you click it (#38)", TestTellOthers],
+    ["Only me: the first start asks, Settings keeps it, and the speakers are not recorded (#39)", TestOnlyMe],
+    ["Only me: the transcript skips the silent Others side (#39)", TestOnlyMeTranscript],
     ["Clock drift or a busy PC never ends a recording (#22)", TestDriftKeepsRecording],
     ["Settings lets you pick the speech model, Fast by default, and Transcribe uses it (#15)", TestModelSettings],
     ["Start with Windows is on by default and keeps a shortcut in the Startup folder (#20)", TestStartWithWindows],
@@ -472,6 +475,99 @@ TestChosenSpeakers() {
             ProcessClose(pid)
         try DirDelete(tmp, true)
     }
+}
+
+; #38: others were not told that the meeting was recorded, which in some countries needs their
+; consent. While recording, a link under the hint copies a short notice for the meeting chat and
+; then says to paste it. Nothing is copied before the click, so the user's own clipboard is kept.
+TestTellOthers() {
+    Check(TellNotice() = "I'm recording this meeting on my PC for my own notes. Nothing is uploaded or shared with external services as I only use local AI for transcription. Tell me if you'd rather I didn't."
+        , "The notice was: " TellNotice())
+    Check(TellText(false) = "<a>Tell the others</a>", "Before the click: " TellText(false))
+    Check(TellText(true) = "Copied. Paste it in the meeting chat (Ctrl+V).", "After the click: " TellText(true))
+    p := MakePanel()
+    try {
+        Check(!p["Tell"].Visible, "Tell the others must not show before recording")
+        SetPanelName(p, true, "Budget")
+        SetPanelTell(p, true)
+        Check(p["Tell"].Visible && p["Tell"].Text = TellText(false), "While recording the link must show: '" p["Tell"].Text "'")
+        p["Hint"].GetPos(, &hintY, , &hintH), p["Tell"].GetPos(, &tellY, , &tellH), p["Name"].GetPos(, &nameY)
+        Check(hintY + hintH <= tellY && tellY + tellH <= nameY, "Tell the others must sit under the hint, above the name")
+        SetPanelTell(p, false)
+        Check(!p["Tell"].Visible, "Tell the others stayed after recording")
+    } finally p.Destroy()
+}
+
+; #39: sometimes only what you said and promised matters. The first start asks what to record,
+; with Me and the others as the default; Settings keeps the choice and greys out the speakers it no
+; longer uses; the panel says Others is not recorded; and the recording leaves the speakers out.
+TestOnlyMe() {
+    w := MakeWelcome("Ctrl + Alt + R")
+    try {
+        Check(w["Question"].Text = "What should it record?", "The welcome asked: " w["Question"].Text)
+        Check(w["Both"].Text = "Me and the others" && w["OnlyMe"].Text = "Only me", "The welcome's buttons were '" w["Both"].Text "' and '" w["OnlyMe"].Text "'")
+        Check(ControlGetStyle(w["Both"]) & 0x1, "Me and the others must be the default button")
+        CheckLayout("Welcome", w)
+    } finally w.Destroy()
+    for c in [[false, "Me and the others", true], [true, "Only me", false]] {
+        g := MakeSettings("C:\Rec", "^!r", true, true, false, "", "", "", "", true, false, "", "", "", c[1])
+        try {
+            Check(Join(ControlGetItems(g["Record"])) = "Me and the others|Only me", "Record offered: " Join(ControlGetItems(g["Record"])))
+            Check(g["Record"].Text = c[2] && RecordChoice(g) = c[1], "Stored " c[1] " shows '" g["Record"].Text "'")
+            Check(g["Speakers"].Enabled = c[3], "The speakers must be " (c[3] ? "available" : "greyed out") " with " c[2])
+            g["Record"].GetPos(, &recordY), g["Speakers"].GetPos(, &spkY)
+            Check(recordY < spkY, "Record must come before the speakers it decides about")
+        } finally g.Destroy()
+    }
+    p := MakePanel()
+    try {
+        SetPanelOnlyMe(p, true)
+        SetPanelLevels(p, true, "62 40")
+        Check(p["OthersLabel"].Visible && p["OthersLabel"].Text = "Others " Chr(0xB7) " not recorded", "Only me: the Others line was '" p["OthersLabel"].Text "'")
+        Check(!p["Others"].Visible && p["Me"].Visible && p["Me"].Value = 40, "Only me: no Others bar, and the Me bar must move")
+        SetPanelOnlyMe(p, false)
+        SetPanelLevels(p, true, "62 40")
+        Check(p["Others"].Visible && p["OthersLabel"].Text = "Others " Chr(0xB7) " your speakers", "Back to both: the Others bar must return")
+    } finally p.Destroy()
+
+    ; The recording itself: a tone on the speakers must stay out of it.
+    appData := A_Temp "\MeetingRecorder-tests\appdata"
+    deps := appData "\MeetingRecorder\backend-2.2.1"
+    tmp := A_Temp "\MeetingRecorder-tests\onlyme-" A_TickCount
+    DirCreate(tmp)
+    oldAppData := EnvGet("LOCALAPPDATA")
+    pid := 0
+    try {
+        EnvSet("LOCALAPPDATA", appData)
+        RunWait(PowerShell() " -File " Q(Root "\Backend.ps1") " -Mode Setup", , "Hide")
+        list := RunOut(PowerShell() " -File " Q(Root "\tests\Play-Tone.ps1") " -Deps " Q(deps))
+        Check(RegExMatch(list, "m)^(\S+)`t", &m), "No output devices found:`n" list)
+        status := tmp "\status.ini", stop := tmp "\stop.signal", wav := tmp "\rec.partial.wav"
+        Run(PowerShell() " -File " Q(Root "\Backend.ps1") " -Mode Record -Output " Q(wav) " -Status " Q(status)
+            . " -Stop " Q(stop) " -ParentId " DllCall("GetCurrentProcessId") " -OnlyMe", , "Hide", &pid)
+        state := WaitState(status, "Recording", 30000)
+        Check(state = "Recording", "Only me: recording did not start: " state " " IniRead(status, "Capture", "Detail", ""))
+        RunWait(PowerShell() " -File " Q(Root "\tests\Play-Tone.ps1") " -Deps " Q(deps) " -Device " Q(m[1]) " -Seconds 2", , "Hide")
+        FileAppend("", stop)
+        state := WaitState(status, "Saved", 15000)
+        Check(state = "Saved", "Only me: recording was not saved: " state " " IniRead(status, "Capture", "Detail", ""))
+        peak := ChannelPeak(StrReplace(wav, ".partial.wav", ".wav"), 0)
+        Check(peak = 0, "Only me: Others must be silence, but a tone on the speakers reached it (peak " peak ")")
+    } finally {
+        EnvSet("LOCALAPPDATA", oldAppData)
+        if pid && ProcessExist(pid)
+            ProcessClose(pid)
+        try DirDelete(tmp, true)
+    }
+}
+TestOnlyMeTranscript() {
+    py := FindTranscriber(EnvGet("LOCALAPPDATA"))
+    if py = "" {
+        Out("      skipped: WhisperX is not installed on this PC")
+        return
+    }
+    out := RunOut(Q(py) " -I " Q(Root "\tests\OnlyMeTest.py") " " Q(Root))
+    Check(Trim(out, " `r`n") = "done", Trim(out, " `r`n"))
 }
 
 ; #15: large-v3 was slow and ran out of memory; turbo was twice as fast and missed fewer words.
@@ -1506,6 +1602,7 @@ TestWindowLayout() {
     }
     p := MakePanel()
     SetPanelName(p, true, "")
+    SetPanelTell(p, true)
     SetPanelLevels(p, true, "62 5")
     windows.Push(["Panel, recording", p])
     windows.Push(["Rename", MakeRename("Weekly planning with the product team and the design group", [{subject: "Budget", allDay: false}])])
