@@ -1932,7 +1932,9 @@ LimitStep(minutes, stopAt, warned) {
 LimitText(stopAt) {
  return "Stops at " LimitClock(stopAt) ". Keep going?"
 }
-LimitClock(stopAt) => stopAt // 60 ":" Format("{:02}", Mod(stopAt, 60))
+LimitClock(stopAt) {
+ return stopAt // 60 ":" Format("{:02}", Mod(stopAt, 60))
+}
 ; A part that ended by itself, full at 5 hours, while the session is kept going: start the next.
 NextPart(state, prior, minutes, stopAt) {
  return state = "Saved" && prior = "Recording" && minutes < stopAt

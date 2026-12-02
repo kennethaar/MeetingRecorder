@@ -1145,7 +1145,8 @@ TestTranscribeSpeech() {
             }
             Sleep(50)
         }
-        Check(seen.Has("4"), "The transcriber never reached step 4 (writing down what you said); steps seen: " MapKeys(seen))
+        Check(seen.Has("4"), "The transcriber never reached step 4 (writing down what you said); steps seen: " MapKeys(seen)
+            . "`n" (FileExist(status ".log") ? SubStr(FileRead(status ".log", "UTF-8"), -1500) : "(no log)"))
         Check(seen.Has("1") || seen.Has("2"), "Getting ready was not reported as step 1 or 2; steps seen: " MapKeys(seen))
         ProcessWaitClose(pid, 10)
         ; #10: the meeting hint makes the speech model spell the name right.
